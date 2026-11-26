@@ -552,5 +552,10 @@ async fn colorize(m: &Machine) {
     assert_eq!(videos.len(), 1, "only the finished one: {videos:?}");
     let missing = ask(&COLORIZE, "propagation", Input::default(), json!({})).await.0;
     assert_eq!(missing, Err(r#""video.colorize" takes { video }"#.into()));
+    // no deno: a video is refused, saying why, and the engine shows it
+    std::fs::rename(m.root.join("bin/deno"), m.root.join("deno")).unwrap();
+    let (info, _) = COLORIZE.info().await.unwrap();
+    assert_eq!((info.state, info.note.as_str()), (EngineState::Missing, "no deno on PATH"));
+    assert_eq!(ask(&COLORIZE, "propagation", film(m, "in"), json!({})).await.0, Err("no deno on PATH".into()));
     COLORIZE.stop().await;
 }

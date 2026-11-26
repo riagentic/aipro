@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use aipro_contract::{Cap, File, Output};
 use aipro_io::paths::{self, Place, StoreScan, files_in, out_file};
-use aipro_io::proc::Spawn;
+use aipro_io::proc::{GRACE, Spawn};
 use aipro_media::catalog::{CATALOG, Engine as CatalogEngine, total_b};
 use aipro_pick::models::{Model, RuntimeId, base_lang, speaks};
 use aipro_sched::engine::{EngineInfo, EngineState};
@@ -23,7 +23,7 @@ use crate::engines::Engine;
 use crate::flight::Flights;
 use crate::run::{Progress, RunCtx};
 use crate::worker::{Worker, store_of, uv_install};
-use crate::{BoxFut, exists, halt, lock, py};
+use crate::{BoxFut, exists, lock, py};
 
 fn engine_dir() -> PathBuf {
     paths::home().join("engines/speech")
@@ -276,7 +276,7 @@ impl Engine for Speech {
     fn stop(&self) -> BoxFut<'_, ()> {
         Box::pin(async {
             lock(&WARM).clear();
-            halt(WORKER.proc.clone()).await;
+            WORKER.proc.stop(GRACE).await;
         })
     }
 }

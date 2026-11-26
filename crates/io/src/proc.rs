@@ -86,6 +86,8 @@ pub struct Spawn {
     pub env: Vec<(String, String)>,
     pub clear_env: bool,
     pub runs: Option<String>,
+    /// stderr lines go to `on_line` too (a CLI that reports on both).
+    pub stderr_lines: bool,
 }
 
 /// A poisoned lock (a panicking `on_line`) must not take the engine's supervision down with it.
@@ -195,7 +197,7 @@ impl Proc {
         let weak = Arc::downgrade(i);
         let pumps = [
             child.stdout.take().map(|o| tokio::spawn(pump(weak.clone(), o, true))),
-            child.stderr.take().map(|e| tokio::spawn(pump(weak.clone(), e, false))),
+            child.stderr.take().map(|e| tokio::spawn(pump(weak.clone(), e, opts.stderr_lines))),
         ];
         let stdin = child.stdin.take().map(|s| Arc::new(tokio::sync::Mutex::new(s)));
         let file = pid_file(&i.run, &i.name);
@@ -341,13 +343,14 @@ impl Lines {
     }
 }
 
-async fn pump(inner: Weak<Inner>, mut r: impl AsyncRead + Unpin, out: bool) {
+/// `to_on_line`: its lines go to `on_line`, when set.
+async fn pump(inner: Weak<Inner>, mut r: impl AsyncRead + Unpin, to_on_line: bool) {
     let mut buf = vec![0u8; 16 * 1024];
     let mut lines = Lines::default();
     while let Ok(n @ 1..) = r.read(&mut buf).await {
         let Some(i) = inner.upgrade() else { return };
         for l in lines.feed(&buf[..n]) {
-            if out && let Some(f) = lock(&i.on_line).as_mut() {
+            if to_on_line && let Some(f) = lock(&i.on_line).as_mut() {
                 f(&l, &Proc(i.clone()));
             } else {
                 i.say(&l);
@@ -770,6 +773,23 @@ mod tests {
         assert!(!p.running());
         assert_eq!(p.exit_code(), Some(143));
         assert!(!d.path().join("t-worker.pid").exists());
+    }
+
+    #[tokio::test]
+    async fn stderr_lines_go_to_on_line_too() {
+        let d = TempDir::new();
+        let p = Proc::new("t-stderr", d.path(), None);
+        let got = Arc::new(Mutex::new(vec![]));
+        let g = got.clone();
+        p.on_line(move |l, _| lock(&g).push(l.to_string()));
+        p.start("sh", &["-c", "echo out; echo err >&2"], Spawn { stderr_lines: true, ..Spawn::default() })
+            .await
+            .unwrap();
+        assert_eq!(p.wait().await, Some(0));
+        let mut got = lock(&got).clone();
+        got.sort();
+        assert_eq!(got, ["err", "out"]);
+        assert!(!p.log().iter().any(|l| l == "out" || l == "err"));
     }
 
     #[tokio::test]

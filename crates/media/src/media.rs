@@ -171,7 +171,7 @@ pub fn media_params(task: Cap) -> Option<&'static [&'static str]> {
 }
 
 /// JS truthiness of an optional string: present and not empty.
-pub(crate) fn given(x: &Option<String>) -> bool {
+pub fn given(x: &Option<String>) -> bool {
     x.as_deref().is_some_and(|s| !s.is_empty())
 }
 

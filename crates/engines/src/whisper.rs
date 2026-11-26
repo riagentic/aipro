@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use aipro_contract::{Cap, Output};
 use aipro_io::paths::{self, StoreScan, files_in};
-use aipro_io::proc::{POLICY, Proc, Spawn, failure_from_log, free_port};
+use aipro_io::proc::{GRACE, POLICY, Proc, Spawn, failure_from_log, free_port};
 use aipro_media::catalog::{Engine as CatalogEngine, total_b};
 use aipro_pick::models::{Model, RuntimeId, vram_need};
 use aipro_runners::hw::GB;
@@ -29,7 +29,7 @@ use crate::flight::{Flights, Say};
 use crate::room::ensure_room;
 use crate::run::{Progress, RunCtx};
 use crate::worker::{Undo, once, store_of};
-use crate::{BoxFut, LOOPBACK, exists, halt, lock, now_ms};
+use crate::{BoxFut, LOOPBACK, exists, lock, now_ms, on_path};
 
 fn engine_dir() -> PathBuf {
     paths::home().join("engines/whisper")
@@ -48,14 +48,7 @@ async fn find_bin() -> Option<String> {
     if exists(own_bin()).await {
         return Some(own_bin().to_string_lossy().into_owned());
     }
-    let path = std::env::var("PATH").unwrap_or_default();
-    for d in path.split(':').filter(|d| !d.is_empty()) {
-        let p = Path::new(d).join("whisper-server");
-        if exists(&p).await {
-            return Some(p.to_string_lossy().into_owned());
-        }
-    }
-    None
+    on_path("whisper-server").await
 }
 
 /// Build whisper.cpp's server into aipro's home (a few minutes, once).
@@ -181,7 +174,7 @@ async fn start_server(
     say(Progress::new("load", Some(-1.0), Some("making room".into())));
     let nvidia = POLICY.read().unwrap_or_else(|e| e.into_inner()).hw.gpus.iter().any(|x| x.id.starts_with("nvidia:"));
     let (gpu, _turn) = match nvidia {
-        true => ensure_room(vram_need(&model) as u64, &in_use).await.map(|(g, t)| (g, Some(t)))?,
+        true => ensure_room(vram_need(&model) as u64, &in_use, None).await.map(|(g, t)| (g, Some(t)))?,
         false => (String::new(), None),
     };
     let port = free_port(0);
@@ -218,14 +211,14 @@ async fn start_server(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    halt(proc).await;
+    proc.stop(GRACE).await;
     Err(format!("{} did not finish loading in 2 min", g.name))
 }
 
 async fn stop_server(id: String) {
     let s = lock(&SERVERS).remove(&id);
     if let Some(s) = s {
-        halt(s.proc.clone()).await;
+        s.proc.stop(GRACE).await;
     }
 }
 

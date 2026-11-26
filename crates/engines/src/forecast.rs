@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use aipro_contract::{Cap, Output, Quality};
 use aipro_io::paths;
-use aipro_io::proc::{Spawn, clean};
+use aipro_io::proc::{GRACE, Spawn, clean};
 use aipro_media::catalog::{CATALOG, Entry, total_b};
 use aipro_pick::models::{Model, RuntimeId, Store};
 use aipro_sched::engine::{EngineInfo, EngineState};
@@ -20,7 +20,7 @@ use crate::engines::Engine;
 use crate::flight::{Flights, Say};
 use crate::run::{Progress, RunCtx};
 use crate::worker::{Worker, uv_install};
-use crate::{BoxFut, exists, halt, py};
+use crate::{BoxFut, exists, py};
 
 fn engine_dir() -> PathBuf {
     paths::home().join("engines/forecast")
@@ -176,7 +176,7 @@ impl Engine for Forecast {
         Box::pin(async { Ok(()) })
     }
     fn stop(&self) -> BoxFut<'_, ()> {
-        Box::pin(halt(WORKER.proc.clone()))
+        Box::pin(WORKER.proc.stop(GRACE))
     }
 }
 

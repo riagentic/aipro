@@ -84,7 +84,7 @@ pub async fn open_ai(ctx: &RunCtx) -> Result<Output, String> {
     let _turn = if !ctx.model.loaded && !ctx.model.paid && measured {
         // Cold load: the referee frees idle models until one GPU has the room.
         (ctx.progress)(Progress::new("load", None, Some("making room".into())));
-        Some(ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use).await?.1)
+        Some(ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use, None).await?.1)
     } else {
         None
     };

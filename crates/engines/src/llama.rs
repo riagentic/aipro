@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use aipro_contract::{Cap, Mode, Output, TaskId};
 use aipro_io::paths::{self, Place, StoreScan, files_in};
-use aipro_io::proc::{POLICY, Proc, Spawn, engine_cpus, failure_from_log, free_port};
+use aipro_io::proc::{GRACE, POLICY, Proc, Spawn, engine_cpus, failure_from_log, free_port};
 use aipro_media::catalog::{Engine as CatalogEngine, Gpus, llama_assets, total_b};
 use aipro_pick::defaults::recommended;
 use aipro_pick::events::EvKind;
@@ -42,7 +42,7 @@ use crate::events::event;
 use crate::flight::{Flights, Say};
 use crate::room::{Planner, Room, Turn, ensure_room_on, hybrid_ended};
 use crate::run::{Progress, RunCtx, open_ai};
-use crate::{BoxFut, LOOPBACK, NET, exists, halt, lock, now_ms, pool, tool};
+use crate::{BoxFut, LOOPBACK, NET, exists, lock, now_ms, pool, tool};
 
 const SERVED: [Cap; 4] = [Cap::Text, Cap::Translate, Cap::Classify, Cap::Vision];
 /// What a GPU in a split keeps for its own buffers.
@@ -213,19 +213,10 @@ fn find_servers(dir: &Path, depth: u32) -> Vec<String> {
 /// process, and bounded: a wedged GPU driver can hang it.
 async fn works(path: &str) -> bool {
     static N: AtomicU64 = AtomicU64::new(0);
-    let name = format!("llama-check-{}", N.fetch_add(1, Ordering::Relaxed));
-    let p = Proc::new(&name, paths::run(), None);
+    let p = Proc::new(format!("llama-check-{}", N.fetch_add(1, Ordering::Relaxed)), paths::run(), None);
     let ok = p.start(path, &["--version"], Spawn::default()).await.is_ok()
-        && tokio::time::timeout(Duration::from_secs(10), async {
-            while p.exit_code().is_none() {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .is_ok();
-    let ok = ok && p.exit_code() == Some(0);
-    halt(p).await;
-    let _ = tokio::fs::remove_file(paths::run().join(format!("{name}.pid"))).await; // it exited by itself
+        && tokio::time::timeout(Duration::from_secs(10), p.wait()).await == Ok(Some(0));
+    p.stop(GRACE).await;
     ok
 }
 
@@ -561,7 +552,7 @@ async fn try_start(
     lock(&SERVERS).insert(id.clone(), srv.clone());
     loading.srv = Some(srv.clone());
     if let Err(e) = spawn(&proc, r, b, g, room.as_ref(), &on, fit, port).await {
-        halt(proc).await; // it could not start
+        proc.stop(GRACE).await; // it could not start
         return Err(e);
     }
     let own = r.own();
@@ -612,7 +603,7 @@ async fn try_start(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    halt(proc).await;
+    proc.stop(GRACE).await;
     Ok(Err((None, format!("{} did not finish loading in 10 min", g.name))))
 }
 
@@ -630,7 +621,7 @@ async fn make_room(
     match r {
         Runner::Basalt => {
             let cards = blackwell(&pool()?.caps());
-            ensure_room_on(BASALT_NEED_B, in_use, false, None, Some(&cards)).await
+            ensure_room_on(BASALT_NEED_B, in_use, None, false, None, Some(&cards)).await
         }
         Runner::Strata(_) => {
             let usable = {
@@ -639,7 +630,7 @@ async fn make_room(
             };
             let size_b = load.model.size_b;
             let plan = move |free: &[u64], ram_b: u64| strata_plan(free, ram_b, size_b);
-            ensure_room_on(usable, in_use, true, Some(&Planner { id, plan: &plan }), None).await
+            ensure_room_on(usable, in_use, None, true, Some(&Planner { id, plan: &plan }), None).await
         }
         Runner::Llama => {
             let need_b = l.map_or(vram_need(&load.model) as u64, |l| full_b(l, fit.ctx).saturating_add(adapter_b));
@@ -653,7 +644,7 @@ async fn make_room(
                 plan(l?, fit.ctx, &room, ram_b)
             };
             let planner = l.map(|_| Planner { id, plan: &planned });
-            ensure_room_on(need_b, in_use, true, planner.as_ref(), None).await
+            ensure_room_on(need_b, in_use, None, true, planner.as_ref(), None).await
         }
     }
 }
@@ -740,7 +731,7 @@ fn unplanned(b: &Bin, room: Option<&Room>) -> Vec<String> {
 async fn stop_server(id: String) {
     let s = lock(&SERVERS).remove(&id);
     if let Some(s) = s {
-        halt(s.proc.clone()).await;
+        s.proc.stop(GRACE).await;
     }
     hybrid_ended(&id);
 }

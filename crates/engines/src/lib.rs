@@ -31,7 +31,6 @@ use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aipro_io::probe::Probed;
-use aipro_io::proc::{GRACE, Proc};
 use aipro_runners::llama_plan::Fit;
 
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -78,10 +77,16 @@ pub(crate) async fn exists(p: impl AsRef<Path>) -> bool {
     tokio::fs::metadata(p).await.is_ok()
 }
 
-/// Stop a process to the end even when the caller is cancelled meanwhile: a stop cut short after
-/// its TERM would leave one that ignores TERM running.
-pub(crate) async fn halt(p: Proc) {
-    let _ = tokio::spawn(async move { p.stop(GRACE).await }).await;
+/// `name`'s first file on PATH.
+pub(crate) async fn on_path(name: &str) -> Option<String> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    for d in path.split(':').filter(|d| !d.is_empty()) {
+        let p = Path::new(d).join(name);
+        if exists(&p).await {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
 }
 
 /// Engines on loopback: never through a proxy from the environment.

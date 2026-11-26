@@ -22,7 +22,7 @@ use aipro_io::paths;
 use aipro_io::proc::{GRACE, POLICY, Proc, Spawn, failure_from_log};
 use aipro_media::catalog::{Engine as CatalogEngine, Entry, MediaSpec};
 use aipro_media::imagemeta::image_meta;
-use aipro_media::media::{media_input, media_params};
+use aipro_media::media::{given, media_input, media_params};
 use aipro_media::media_env::{COMFY, COMFY_TARBALL, NO_DEPS, PACKAGES, TORCH_INDEX, marker};
 use aipro_media::media_job::{
     ComfyDirs, Params, RenderSize, Where, audio_job, convert_job, image_job, seed_of, speech_job, tool_job, video_job,
@@ -44,7 +44,7 @@ use crate::py::files;
 use crate::room::ensure_room;
 use crate::run::{Progress, RunCtx};
 use crate::weights::{checkpoint_entries, gemma_gguf, loras_dir, loras_steps};
-use crate::worker::{exit_of, store_of};
+use crate::worker::store_of;
 use crate::{BoxFut, exists, lock, now_ms, tool};
 
 fn engine_dir() -> PathBuf {
@@ -85,11 +85,9 @@ async fn uv(args: &[&str]) -> Result<(), String> {
     let p = Proc::new("media-uv", paths::run(), None);
     let env = vec![("UV_HTTP_TIMEOUT".into(), "600".into())]; // CUDA wheels are large; mirrors are slow
     p.start("uv", args, Spawn { env, ..Spawn::default() }).await.map_err(|_| no_uv())?;
-    let code = exit_of(&p).await;
-    let _ = tokio::fs::remove_file(paths::run().join("media-uv.pid")).await; // it exited by itself
-    match code {
-        0 => Ok(()),
-        127 => Err(no_uv()), // nice could not run it: not on PATH
+    match p.wait().await {
+        Some(0) => Ok(()),
+        Some(127) => Err(no_uv()), // nice could not run it: not on PATH
         _ => {
             let log = p.log();
             let said: Vec<&str> = log.iter().map(String::as_str).filter(|l| !l.starts_with("[aipro]")).collect();
@@ -356,19 +354,15 @@ async fn send(mut body: Value, turn: &mut Turn, mut on: impl FnMut(&Value)) -> R
     turn.busy = true; // from the first byte: a line cut short would garble the next one
     let r = async {
         WORKER.send(&body.to_string()).await?;
-        let (mut tick, mut gone) = (tokio::time::interval(Duration::from_millis(250)), None);
         loop {
             tokio::select! {
-                biased;
+                biased; // its last events are in before `wait` ends
                 Some(e) = events.recv() => match e["ev"].as_str() {
                     Some("progress") => on(&e),
                     Some("error") => return Err(e["message"].as_str().unwrap_or("media job failed").to_string()),
                     _ => return Ok(e),
                 },
-                _ = tick.tick() => if WORKER.running() {
-                    gone = None;
-                } else if gone.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(1) {
-                    // (a second for its last lines, still on their way)
+                _ = WORKER.wait() => {
                     lock(&NOW).current = None;
                     let why = failure_from_log(&WORKER.log());
                     return Err(if why.is_empty() { "the media worker exited".into() } else { why });
@@ -434,10 +428,6 @@ fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-fn given(x: &Option<String>) -> bool {
-    x.as_deref().is_some_and(|s| !s.is_empty())
-}
-
 /// What a worker's progress event shows: the step and its speed while sampling, and where it runs
 /// as the engine placed it (`fits_gpu`: one card holds the model — larger, offload is normal).
 /// `began`: when and at which step sampling began — speed counts steps, not loading, and a warm
@@ -496,7 +486,7 @@ async fn job(ctx: &RunCtx, turn: &mut Turn, e: &Entry, body: Value, note: &str) 
             send(json!({ "op": "unload" }), turn, |_| {}).await?;
             lock(&NOW).current = None;
         }
-        _room = Some(ensure_room(need_b.min(card()), &ctx.in_use).await?.1);
+        _room = Some(ensure_room(need_b.min(card()), &ctx.in_use, Some(&WORKER)).await?.1);
     }
     // Said before it loads, so another engine's referee sees what it takes (and frees it through
     // `unload`, which stops the worker) — once the worker runs: `info` forgets what a stopped one held.

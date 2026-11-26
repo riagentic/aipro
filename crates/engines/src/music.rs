@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use aipro_contract::{Cap, File, Output};
 use aipro_io::paths::{self, out_file};
-use aipro_io::proc::{Proc, Spawn, clean, dir_size, failure_from_log, free_port, place_gpu};
+use aipro_io::proc::{GRACE, Proc, Spawn, clean, dir_size, failure_from_log, free_port, place_gpu};
 use aipro_pick::models::{Model, RuntimeId, vram_need};
 use aipro_runners::hw::GB;
 use aipro_sched::engine::{EngineInfo, EngineState};
@@ -24,7 +24,7 @@ use crate::flight::{Flights, Say};
 use crate::room::ensure_room;
 use crate::run::{Progress, RunCtx};
 use crate::worker::Undo;
-use crate::{BoxFut, LOOPBACK, exists, halt, lock};
+use crate::{BoxFut, LOOPBACK, exists, lock};
 
 const ADOPT: &str = "/opt/models/composer";
 const LM: &str = "acestep-5Hz-lm-1.7B";
@@ -129,7 +129,7 @@ async fn boot(gpu: String) -> Result<(), String> {
         STARTING.store(false, Ordering::SeqCst);
         drop(tokio::spawn(stop()));
     });
-    halt(PROC.clone()).await; // one that runs but does not answer starts over
+    PROC.stop(GRACE).await; // one that runs but does not answer starts over
     let (dir, _) = root().await;
     PORT.store(free_port(8011), Ordering::SeqCst);
     let gpu = if gpu.is_empty() { place_gpu() } else { gpu };
@@ -166,7 +166,7 @@ async fn boot(gpu: String) -> Result<(), String> {
 }
 
 async fn stop() {
-    halt(PROC.clone()).await;
+    PROC.stop(GRACE).await;
     *lock(&LOADED) = None;
 }
 
@@ -176,7 +176,7 @@ async fn load(model: String, need_b: u64, in_use: Vec<String>, say: Say<Progress
     say(Progress::new("start", Some(-1.0), Some("making room".into())));
     stop().await;
     let undo = Undo::new(|| drop(tokio::spawn(stop()))); // half loaded: the GPU goes back
-    let (gpu, _turn) = ensure_room(need_b, &in_use).await?;
+    let (gpu, _turn) = ensure_room(need_b, &in_use, Some(&PROC)).await?;
     say(Progress::new("start", None, Some(format!("starting on GPU {gpu}"))));
     start(gpu).await?;
     say(Progress::new("load", None, Some(format!("loading {model}"))));

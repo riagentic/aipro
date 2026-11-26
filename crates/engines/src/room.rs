@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use aipro_io::probe;
-use aipro_io::proc::POLICY;
+use aipro_io::proc::{POLICY, Proc};
 use aipro_pick::models::{RuntimeId, parse_ollama};
 use aipro_runners::hw::{GB, Gpu, Hw, RAM_HEAD_B, Reserves, free_of, place_on, roomiest};
 use aipro_runners::llama_plan::Plan;
@@ -60,16 +60,17 @@ static TURN: Semaphore = Semaphore::const_new(1);
 /// NVIDIA GPUs with `need_b` free after reserves: one, or — `spread` — the fewest that hold it
 /// together; with a `planner`, the GPUs its plan uses. `in_use`: model ids this request may not
 /// take (running ones, and those within their grace) — never freed. `cards`: only these GPU ids
-/// (a runner built for some cards only).
+/// (a runner built for some cards only). `log`: the engine's log, told what the referee does.
 pub async fn ensure_room_on(
     need_b: u64,
     in_use: &[String],
+    log: Option<&Proc>,
     spread: bool,
     planner: Option<&Planner<'_>>,
     cards: Option<&[String]>,
 ) -> Result<(Room, Turn), String> {
     let permit = TURN.acquire().await.map_err(|e| e.to_string())?;
-    let (room, on, need) = place(need_b, in_use, spread, planner, cards).await?;
+    let (room, on, need) = place(need_b, in_use, log, spread, planner, cards).await?;
     let (tx, mut ended) = oneshot::channel();
     let used_at: u64 = on.iter().map(|g| g.used_b).sum();
     let ids: Vec<String> = on.into_iter().map(|g| g.id).collect();
@@ -96,8 +97,8 @@ pub async fn ensure_room_on(
 }
 
 /// CUDA index of one NVIDIA GPU with `need_b` free after reserves.
-pub async fn ensure_room(need_b: u64, in_use: &[String]) -> Result<(String, Turn), String> {
-    let (room, turn) = ensure_room_on(need_b, in_use, false, None, None).await?;
+pub async fn ensure_room(need_b: u64, in_use: &[String], log: Option<&Proc>) -> Result<(String, Turn), String> {
+    let (room, turn) = ensure_room_on(need_b, in_use, log, false, None, None).await?;
     Ok((room.cuda.into_iter().next().unwrap_or_default(), turn))
 }
 
@@ -228,11 +229,17 @@ fn decide(
 async fn place(
     need_b: u64,
     in_use: &[String],
+    log: Option<&Proc>,
     spread: bool,
     planner: Option<&Planner<'_>>,
     cards: Option<&[String]>,
 ) -> Result<(Room, Vec<Gpu>, u64), String> {
     let pool = pool()?;
+    let say = |t: &str| {
+        if let Some(p) = log {
+            p.say(&format!("[aipro] {t}"));
+        }
+    };
     let mut why = String::new();
     for _ in 0..6 {
         let hw = pool.probe().await.hw;
@@ -258,6 +265,7 @@ async fn place(
             Step::Go { on, plan, hybrid } => {
                 if hybrid {
                     *lock(&HYBRID) = planner.map(|p| p.id.to_string());
+                    say(&format!("{} does not fit the GPUs: hybrid, the rest in RAM", gb(need_b)));
                 }
                 let on: Vec<Gpu> = on.into_iter().map(|i| nv[i].clone()).collect();
                 let show = plan.as_ref().map_or(need_b, |p| p.vram_b.iter().sum());
@@ -270,6 +278,7 @@ async fn place(
             }
             Step::Free(i) => {
                 let h = &idle[i];
+                say(&format!("freeing {} to make room", h.id));
                 unload_why(&h.id, &format!("to make room: {} needed", gb(need_b)));
                 free(h).await?;
                 hybrid_ended(&h.id);

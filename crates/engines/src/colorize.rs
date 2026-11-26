@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use aipro_contract::{Cap, File, Output, Quality};
 use aipro_io::paths::{self, out_file};
-use aipro_io::proc::{Proc, Spawn, clean, failure_from_log};
+use aipro_io::proc::{GRACE, Proc, Spawn, clean, failure_from_log};
 use aipro_media::colorize::{ColorizeStage, bad_colorize, colorize_step, probe_secs};
 use aipro_pick::models::{Colorizes, Model, RuntimeId, vram_need};
 use aipro_runners::hw::GB;
@@ -25,8 +25,8 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::engines::Engine;
 use crate::room::ensure_room;
 use crate::run::{Progress, RunCtx};
-use crate::worker::{Undo, exit_of};
-use crate::{BoxFut, exists, halt, lock, now_ms};
+use crate::worker::Undo;
+use crate::{BoxFut, exists, lock, now_ms, on_path};
 
 fn root() -> PathBuf {
     std::env::var_os("AIPRO_COLORIZE_ROOT").map_or_else(|| paths::home().join("engines/colorize"), PathBuf::from)
@@ -41,8 +41,12 @@ fn python(r: &Path, venv: &str) -> PathBuf {
     scripts(r).join(venv).join("bin/python")
 }
 
+/// A video runs bw2col's CLI on deno.
+const NO_DENO: &str = "no deno on PATH";
+
 struct Parts {
     cli: bool,
+    deno: bool,
     ddcolor: bool,
     colormnet: bool,
     colorsurge: Option<&'static str>,
@@ -60,6 +64,7 @@ async fn parts(r: &Path) -> Parts {
     };
     Parts {
         cli: exists(r.join("cli/main.ts")).await,
+        deno: on_path("deno").await.is_some(),
         ddcolor: exists(python(r, ".venv")).await,
         colormnet: exists(s.join("colormnet/saves/DINOv2FeatureV6_LocalAtten_s2_154000.pth")).await,
         colorsurge,
@@ -108,18 +113,15 @@ async fn ask(cmd: Value, limit: Duration) -> Result<Value, String> {
     *lock(&REPLY) = Some(tx);
     let stop = Undo::new(|| {
         lock(&REPLY).take();
-        drop(tokio::spawn(halt(WORKER.clone())));
+        drop(tokio::spawn(WORKER.stop(GRACE)));
     });
     let p = WORKER.clone();
     tokio::spawn(async move { p.send(&cmd.to_string()).await }).await.map_err(|e| e.to_string())??;
-    let gone = async {
-        exit_of(&WORKER).await;
-        tokio::time::sleep(Duration::from_secs(1)).await; // its last lines may still be on their way
-    };
     let r = tokio::select! {
+        biased; // its last answer is in before `wait` ends
         r = rx => r.map_err(|_| "the colour model did not answer".to_string()),
         _ = tokio::time::sleep(limit) => Err("the colour model did not answer in time".into()),
-        _ = gone => {
+        _ = WORKER.wait() => {
             let why = failure_from_log(&WORKER.log());
             Err(if why.is_empty() { "the colour model exited".into() } else { why })
         }
@@ -135,9 +137,9 @@ async fn image_run(ctx: &RunCtx, variant: String) -> Result<Output, String> {
     let r = root();
     let mut _turn = None;
     if !WORKER.running() || *lock(&WORKER_MODEL) != variant {
-        halt(WORKER.clone()).await;
+        WORKER.stop(GRACE).await;
         (ctx.progress)(Progress::new("load", Some(-1.0), Some("making room".into())));
-        let (gpu, turn) = ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use).await?;
+        let (gpu, turn) = ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use, Some(&WORKER)).await?;
         _turn = Some(turn); // until the first answer: the model loads with it
         let env = [("CUDA_DEVICE_ID", gpu.as_str()), ("CUDA_DEVICE_ORDER", "PCI_BUS_ID"), ("DDCOLOR_MODEL", &variant)];
         let mut env: Vec<(String, String)> = env.map(|(k, v)| (k.into(), v.into())).to_vec();
@@ -218,8 +220,9 @@ struct Said {
 
 async fn video_run(ctx: &RunCtx) -> Result<Output, String> {
     let r = root();
+    let deno = on_path("deno").await.ok_or(NO_DENO)?;
     (ctx.progress)(Progress::new("load", Some(-1.0), Some("making room".into())));
-    let (gpu, _turn) = ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use).await?;
+    let (gpu, _turn) = ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use, None).await?;
     let out = out_file("colorize", "0.mp4").await.map_err(|e| e.to_string())?;
     static N: AtomicU64 = AtomicU64::new(0);
     let n = N.fetch_add(1, Ordering::Relaxed);
@@ -257,26 +260,17 @@ async fn video_run(ctx: &RunCtx) -> Result<Output, String> {
     let (p, w, o) = (proc.clone(), work.clone(), out.clone());
     let undo = Undo::new(move || {
         drop(tokio::spawn(async move {
-            halt(p).await;
+            p.stop(GRACE).await;
             let _ = tokio::fs::remove_file(o).await;
             let _ = tokio::fs::remove_dir_all(w).await;
         }))
     });
-    // stderr too: the CLI's stages and bars come on both
-    let mut argv = vec!["-c".to_string(), r#"exec "$0" "$@" 2>&1"#.into(), "deno".into()];
-    argv.extend(args);
     let main = r.join("cli/main.ts").to_string_lossy().into_owned();
     let env = vec![("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into()), ("NO_COLOR".into(), "1".into())];
-    proc.start("sh", &argv, Spawn { cwd: Some(r.clone()), env, runs: Some(main), ..Spawn::default() }).await?;
-    let code = exit_of(&proc).await;
-    let _ = tokio::fs::remove_file(paths::run().join(format!("{}.pid", proc.name()))).await; // it exited by itself
-    // its last lines (Done!, why it failed) may still be on their way
-    for _ in 0..10 {
-        if lock(&said).stage == ColorizeStage::Done {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // stderr too: the CLI's stages and bars come on both
+    let spawn = Spawn { cwd: Some(r.clone()), env, runs: Some(main), stderr_lines: true, ..Spawn::default() };
+    proc.start(&deno, &args, spawn).await?;
+    let code = proc.wait().await.unwrap_or(-1);
     let (stage, secs, why) = {
         let s = lock(&said);
         static BAD: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)fatal|error").unwrap());
@@ -330,6 +324,8 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         format!("no bw2col checkout at {}", r.display())
     } else if !p.ddcolor {
         "bw2col's Python environment is broken (cli/scripts/.venv)".into()
+    } else if !p.deno {
+        NO_DENO.into()
     } else {
         String::new()
     };
@@ -399,7 +395,7 @@ impl Engine for Colorize {
         Box::pin(async { Ok(()) })
     }
     fn stop(&self) -> BoxFut<'_, ()> {
-        Box::pin(halt(WORKER.clone()))
+        Box::pin(WORKER.stop(GRACE))
     }
 }
 

@@ -43,16 +43,6 @@ pub(crate) fn store_of(p: &Place) -> Store {
     }
 }
 
-/// Once `p` has exited: its code (polled: `Proc` has no exit wait yet).
-pub(crate) async fn exit_of(p: &Proc) -> i32 {
-    loop {
-        if let Some(c) = p.exit_code() {
-            return c;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// A one-shot tool (a clone, a build, an install) run to its end through `Proc` — niced, its whole
 /// group gone with a cancelled caller. Err: `<cmd> <first arg>: ` and its last `tail` lines.
 pub(crate) async fn once(
@@ -64,12 +54,9 @@ pub(crate) async fn once(
 ) -> Result<(), String> {
     let p = Proc::new(name, paths::run(), None);
     p.start(cmd, args, Spawn { cwd, ..Spawn::default() }).await?;
-    let code = exit_of(&p).await;
-    let _ = tokio::fs::remove_file(paths::run().join(format!("{name}.pid"))).await; // it exited by itself
-    if code == 0 {
+    if p.wait().await == Some(0) {
         return Ok(());
     }
-    tokio::time::sleep(Duration::from_millis(200)).await; // its last lines may still be on their way
     let log: Vec<String> = p.log().into_iter().filter(|l| !l.starts_with("[aipro]")).collect();
     let why = log[log.len().saturating_sub(tail)..].join(" ");
     Err(format!("{cmd} {}: {why}", args.first().unwrap_or(&"")))
@@ -139,17 +126,12 @@ impl Worker {
         // Sent to the end even when the caller is cancelled: half a line would break the next job.
         let p = self.proc.clone();
         tokio::spawn(async move { p.send(&job.to_string()).await }).await.map_err(|e| e.to_string())??;
-        loop {
-            tokio::select! {
-                r = &mut rx => return r.map_err(|_| format!("{} stopped unexpectedly", self.proc.name())),
-                _ = tokio::time::sleep(Duration::from_millis(500)) => if !self.proc.running() {
-                    // its last lines may still be on their way
-                    if let Ok(Ok(r)) = tokio::time::timeout(Duration::from_secs(1), &mut rx).await {
-                        return Ok(r);
-                    }
-                    let why = failure_from_log(&self.proc.log());
-                    return Err(if why.is_empty() { format!("the {} worker exited", self.proc.name()) } else { why });
-                },
+        tokio::select! {
+            biased; // its last reply is in before `wait` ends
+            r = &mut rx => r.map_err(|_| format!("{} stopped unexpectedly", self.proc.name())),
+            _ = self.proc.wait() => {
+                let why = failure_from_log(&self.proc.log());
+                Err(if why.is_empty() { format!("the {} worker exited", self.proc.name()) } else { why })
             }
         }
     }
