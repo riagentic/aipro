@@ -57,6 +57,17 @@ fn caller_may_the_door_speaks_for_remote_apps_only() {
 }
 
 #[test]
+fn may_touch_an_app_its_own_the_door_remote_apps_the_panel_any() {
+    assert!(may_touch(user("app-a", "app"), "app-a"));
+    assert!(!may_touch(user("app-a", "app"), "app-b"));
+    assert!(!may_touch(user("isay@laptop", "app"), "gn@desk"));
+    assert!(may_touch(user("aipro-remote", "door"), "isay@laptop"));
+    assert!(!may_touch(user("aipro-remote", "door"), "app-a"));
+    assert!(may_touch(None, "app-a"));
+    assert!(!may_touch(user("x", "viewer"), "x"));
+}
+
+#[test]
 fn at_door_a_keyed_remote_app_as_itself_nobody_else() {
     let r = user("isay@laptop", "app");
     let (task, v) = (json!({ "task": "text" }), json!({ "v": 1 }));

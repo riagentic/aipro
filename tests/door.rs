@@ -168,6 +168,16 @@ fn remote_apps_use_aipro_through_its_door() {
     assert_eq!(ask["output"], json!({ "kind": "value", "value": "ONE TWO THREE" }));
     let other = step("as another");
     assert!(other.as_str().is_some_and(|s| s.contains("access denied")), "a remote app asks as itself only: {other}");
+    let cross = step("cross");
+    assert!(
+        cross["theirs"].as_str().is_some_and(|s| s.contains("access denied")),
+        "B can't cancel A's request: {cross}"
+    );
+    assert_eq!(
+        (&cross["paused"], &cross["ok"]),
+        (&json!(false), &json!(true)),
+        "pause answers; A's request ran to its end: {cross}"
+    );
     let blob = step("blob");
     assert_eq!(blob["sent"], 200, "raw bytes with the bearer key, no content type: {blob}");
     assert_eq!((&blob["status"], &blob["text"]), (&json!(200), &json!("bytes over the door")), "{blob}");

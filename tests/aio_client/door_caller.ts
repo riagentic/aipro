@@ -32,6 +32,20 @@ async function run() {
   say("ask", { chunks, ok: r.ok, output: r.output, model: r.served?.model });
   say("as another", await refused(p.call("door", "ask", "b@test", { task: "text" }, { v: 1, input: { text: "x" } }, null)));
 
+  // Another remote app can't cancel this one's request; pause reaches the broker by aio's name.
+  const long = p.stream("door", "ask", "a@test", { model: MODEL, strict: true }, {
+    v: 1,
+    id: "d2",
+    input: { text: "w ".repeat(100) },
+  }, null);
+  const qb = await peer(url, { token: keyB, ackTimeoutMs: 0 });
+  await sleep(300);
+  const theirs = await refused(qb.call("door", "cancel", "d2"));
+  const paused = await p.call("door", "pause", "d2", true).catch((e: Error) => `error: ${e.message}`);
+  qb.close();
+  for await (const _ of long);
+  say("cross", { theirs, paused, ok: (await long.result).ok });
+
   // Files: no shared disk, so bytes go up and come back over HTTPS, with the key.
   // As aio's aipro documents it (`aipro --help`): the raw bytes, the key as a bearer, no content type.
   const auth = { authorization: `Bearer ${keyA}` };

@@ -33,7 +33,7 @@ use aipro_sched::load::{Load, add_busy, trim_load};
 use aipro_sched::plain::plain;
 use aipro_sched::priority::{NO_SHARE, Share, Waiting, charged, moved, paused_why, protected_models, start_gate};
 use aipro_sched::rank::{NO_POLICY, Policy};
-use aipro_sched::remote::{User, caller_may, is_remote};
+use aipro_sched::remote::{User, caller_may, is_remote, may_touch};
 use aipro_sched::schedule::Facts;
 
 use crate::runs::{self, Batch, Held, Said, Spec};
@@ -152,13 +152,17 @@ fn live_media(r: &Req, id: &str) -> bool {
 }
 
 /// A request still live in the store died with the last process, and its leases, turns and
-/// cancels with it.
+/// cancels with it. An id reused before ids were kept apart (aio's aipro too) keeps its last row.
 fn restored(mut b: Broker) -> Broker {
     for r in b.reqs.iter_mut().filter(|r| live(r)) {
         r.status = Status::Failed;
         r.note = "aipro restarted".into();
         r.end = r.at;
     }
+    let mut seen = BTreeSet::new();
+    b.reqs.reverse();
+    b.reqs.retain(|r| seen.insert(r.id.clone()));
+    b.reqs.reverse();
     let d = Broker::default();
     Broker { leases: d.leases, share: d.share, cancelling: d.cancelling, told: d.told, waited: d.waited, ..b }
 }
@@ -202,6 +206,17 @@ fn as_itself(cx: &Cx, name: &str, who: &str) -> aio::Result {
     match caller_may(user(&caller), name, &[Value::from(who)]) {
         true => Ok(()),
         false => Err(Rejected::denied(name, "is refused by caller_may")),
+    }
+}
+
+/// `cancel` / `pause` of request `id`: an app its own, the door remote apps', the panel any
+/// (`aipro_sched::remote::may_touch`); refused as `as_itself` refuses. Ok(false): no live one.
+fn owns(cx: &Cx, name: &str, reqs: &[Req], id: &str) -> aio::Result<bool> {
+    let Some(r) = reqs.iter().find(|r| r.id == id && live(r)) else { return Ok(false) };
+    let caller = Caller { by: cx.by().clone(), role: cx.role().map(String::from) };
+    match may_touch(user(&caller), &r.app) {
+        true => Ok(true),
+        false => Err(Rejected::denied(name, "is refused: another app's request")),
     }
 }
 
@@ -508,15 +523,21 @@ impl Broker {
 
     /// A request on the list; past [`KEEP`] the oldest finished ones go (their run time stays
     /// on the load chart).
+    /// One id, one request: a finished one under the new one's id makes way for it (`begin`
+    /// refuses an id still live).
     fn add(&mut self, r: Req, now: u64) {
+        let reused: Vec<Req> = self.reqs.extract_if(.., |x| x.id == r.id && !live(x)).collect();
         self.reqs.push(r);
-        let over = self.reqs.len().saturating_sub(KEEP);
-        if over > 0 {
-            let gone: Vec<&Req> = self.reqs.iter().filter(|x| !live(x)).take(over).collect();
-            let load = gone.iter().fold(std::mem::take(&mut self.load.clone()), |l, x| add_busy(l, x, now));
-            let drop: BTreeSet<String> = gone.iter().map(|x| x.id.clone()).collect();
+        let mut over = self.reqs.len().saturating_sub(KEEP);
+        let old = self.reqs.extract_if(.., |x| {
+            let go = over > 0 && !live(x);
+            over -= usize::from(go);
+            go
+        });
+        let gone: Vec<Req> = reused.into_iter().chain(old).collect();
+        if !gone.is_empty() {
+            let load = gone.iter().fold(self.load.clone(), |l, x| add_busy(l, x, now));
             self.load = trim_load(load, now);
-            self.reqs.retain(|x| !drop.contains(&x.id));
         }
     }
 
@@ -632,7 +653,7 @@ impl Broker {
         };
         let id = req.id.clone().unwrap_or_else(|| cx.id().to_string());
         if self.reqs.iter().any(|r| r.id == id && live(r)) {
-            return Err(failed(format!("request {id} is already running")));
+            return Err(failed(format!("request {id} is already queued or running: give each request its own id")));
         }
         let (who, task, model) = (l.app.as_str(), l.task, l.model.as_str());
         let Some(m) = self.model(model).filter(|m| m.ready) else {
@@ -1280,8 +1301,8 @@ impl Broker {
     /// `pause_request` in Rust, where `Handle::pause` has the name.
     #[client]
     #[name = "pause"]
-    pub async fn pause_request(&mut self, id: String, on: bool) -> aio::Result<bool> {
-        if !self.reqs.iter().any(|r| live_media(r, &id)) {
+    pub async fn pause_request(&mut self, cx: &Cx, id: String, on: bool) -> aio::Result<bool> {
+        if !owns(cx, "pause", &self.reqs, &id)? || !self.reqs.iter().any(|r| live_media(r, &id)) {
             return Ok(false);
         }
         let held: bool = aipro_engines::media::pause(on).await;
@@ -1349,7 +1370,7 @@ impl Broker {
     /// Stop a running request: the engine stops computing, not just waiting. false: none such.
     #[client]
     pub fn cancel(&mut self, cx: &Cx, id: String) -> aio::Result<bool> {
-        if !self.reqs.iter().any(|x| x.id == id && live(x)) {
+        if !owns(cx, "cancel", &self.reqs, &id)? {
             return Ok(false);
         }
         self.cancelling.insert(id.clone()); // a queued one leaves at its next look

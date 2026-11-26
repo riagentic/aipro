@@ -122,6 +122,16 @@ pub fn caller_may(user: Option<User>, name: &str, args: &[Value]) -> bool {
     }
 }
 
+/// May `user` touch app `who`'s requests (`cancel`, `pause`)? An app its own, the door remote
+/// apps', the panel and unproven local callers (no role) any, any other role none.
+pub fn may_touch(user: Option<User>, who: &str) -> bool {
+    match user.map(|u| (u.id, u.role)) {
+        Some((id, Some("app"))) => who == id,
+        Some((_, Some("door"))) => is_remote(who),
+        u => u.and_then(|(_, r)| r).is_none_or(str::is_empty),
+    }
+}
+
 /// At the door, only a remote app (by its key) calls — as itself.
 pub fn at_door(user: Option<User>, name: &str, args: &[Value]) -> bool {
     user.is_some_and(|u| u.role == Some("app")) && caller_may(user, name, args)

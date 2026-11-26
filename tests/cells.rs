@@ -718,6 +718,88 @@ fn a_restart_ends_leases_turns_and_cancels() {
 }
 
 #[test]
+fn a_reused_id_is_a_new_request_never_a_second_live_one() {
+    let mut w = seeded();
+    let b = w.broker.clone();
+    b.pause_app("app-a".into(), true).unwrap();
+    let mut q = b.ask("app-a".into(), need("text"), text("q"), None).unwrap();
+    assert!(b.cancel("q".into()).unwrap());
+    w.t.settle();
+    assert!(q.now().is_some());
+    assert_eq!(status(&b, "q"), Some(Status::Cancelled));
+    // The finished row makes way: the new request is the one row under its id.
+    let _q = b.ask("app-a".into(), need("text"), text("q"), None).unwrap();
+    let rows = || b.state().reqs.iter().filter(|r| r.id == "q").count();
+    assert_eq!((rows(), status(&b, "q")), (1, Some(Status::Queued)));
+    // A live id: refused, for its own app and any other.
+    let other = w.t.as_client(&w.broker, app("app-b"));
+    for r in [
+        end(&mut w.t, b.ask("app-a".into(), need("text"), text("q"), None)).unwrap(),
+        end(&mut w.t, other.ask("app-b".into(), need("text"), text("q"), None)).unwrap(),
+    ] {
+        let (kind, why) = no(&r).expect("refused");
+        assert_eq!(kind, DeclineKind::Failed);
+        assert!(why.contains("request q is already queued or running"), "{why}");
+    }
+    assert_eq!((rows(), status(&b, "q")), (1, Some(Status::Queued)), "the live one untouched");
+    let ids: Vec<String> = b.state().reqs.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "{ids:?}");
+    assert!(b.cancel("q".into()).unwrap());
+    w.t.settle();
+}
+
+#[test]
+fn a_restored_store_keeps_one_row_per_id() {
+    let _x = aio::testing::exclusive();
+    let mut t = TestCells::new();
+    let mut ghost = req("q", "app-a");
+    ghost.status = Status::Queued;
+    let b = Broker { reqs: vec![req("q", "app-a"), req("r", "app-a"), ghost], ..Broker::default() };
+    let saved = t.saved::<Broker>(8, aio::serde_json::to_value(b).unwrap()).unwrap().state();
+    let rows: Vec<(&str, Status)> = saved.reqs.iter().map(|r| (r.id.as_str(), r.status)).collect();
+    assert_eq!(rows, [("r", Status::Done), ("q", Status::Failed)], "the last row of an id stays");
+}
+
+#[test]
+fn an_app_cancels_and_pauses_only_its_own_requests() {
+    let mut w = seeded();
+    let b = w.broker.clone();
+    b.pause_app("app-a".into(), true).unwrap();
+    b.pause_app("isay@laptop".into(), true).unwrap();
+    let _q = b.ask("app-a".into(), need("text"), text("q"), None).unwrap();
+    let _r = b.ask("isay@laptop".into(), need("text"), text("r"), None).unwrap();
+    let door = w.t.as_client(&w.broker, Caller { by: By::User("aipro-remote".into()), role: Some("door".into()) });
+    let (a, other) = (w.t.as_client(&w.broker, app("app-a")), w.t.as_client(&w.broker, app("app-b")));
+    let denied = |e: aio::Rejected, name: &str| {
+        assert_eq!(e.code, Some(aio::Code::AccessDenied), "{e}");
+        assert_eq!(e.why, format!("access denied: `{name}` is refused: another app's request"));
+    };
+    denied(other.cancel("q".into()).unwrap_err(), "cancel");
+    denied(end(&mut w.t, other.pause_request("q".into(), true)).unwrap_err(), "pause");
+    denied(door.cancel("q".into()).unwrap_err(), "cancel");
+    denied(a.cancel("r".into()).unwrap_err(), "cancel");
+    assert_eq!((status(&b, "q"), status(&b, "r")), (Some(Status::Queued), Some(Status::Queued)));
+    assert!(b.state().cancelling.is_empty(), "nothing refused was cancelled");
+    assert!(!end(&mut w.t, a.pause_request("q".into(), true)).unwrap(), "its own: no media job to hold");
+    assert!(a.cancel("q".into()).unwrap(), "its own");
+    assert!(door.cancel("r".into()).unwrap(), "a remote app's, at the door");
+    assert!(!other.cancel("nope".into()).unwrap(), "none such");
+    w.t.settle();
+    assert_eq!((status(&b, "q"), status(&b, "r")), (Some(Status::Cancelled), Some(Status::Cancelled)));
+}
+
+#[test]
+fn the_panel_cancels_any_request() {
+    let mut w = seeded();
+    let b = w.broker.clone();
+    b.pause_app("app-a".into(), true).unwrap();
+    let _q = b.ask("app-a".into(), need("text"), text("q"), None).unwrap();
+    assert!(b.cancel("q".into()).unwrap());
+    w.t.settle();
+    assert_eq!(status(&b, "q"), Some(Status::Cancelled));
+}
+
+#[test]
 fn pause_holds_only_a_live_media_request() {
     let mut w = world();
     let mut media = req("m1", "app-a");

@@ -90,16 +90,26 @@ impl Door {
 
     #[client]
     #[mode(parallel)]
-    pub async fn cancel(&mut self, id: String) -> aio::Result<Value> {
+    pub async fn cancel(&mut self, cx: &Cx, id: String) -> aio::Result<Value> {
+        let me: String = caller(cx);
+        let owner: Option<String> = io::owner(id.clone()).await;
+        if !mine(&me, "cancel", owner)? {
+            return Ok(json!(false));
+        }
         io::call(json!(false), "cancel", json!([id])).await
     }
 
-    /// aio's `pause` (the broker's `pause_request`: aio-rs keeps the name for `Handle::pause`).
+    /// aio's `pause` (the Rust name `pause_request`: aio-rs keeps `pause` for `Handle::pause`).
     #[client]
     #[name = "pause"]
     #[mode(parallel)]
-    pub async fn pause_request(&mut self, id: String, on: bool) -> aio::Result<Value> {
-        io::call(json!(false), "pause_request", json!([id, on])).await
+    pub async fn pause_request(&mut self, cx: &Cx, id: String, on: bool) -> aio::Result<Value> {
+        let me: String = caller(cx);
+        let owner: Option<String> = io::owner(id.clone()).await;
+        if !mine(&me, "pause", owner)? {
+            return Ok(json!(false));
+        }
+        io::call(json!(false), "pause", json!([id, on])).await
     }
 
     #[client]
@@ -240,6 +250,25 @@ pub fn serve(version: &str) -> std::io::Result<()> {
     })?;
     aio::shutdown(std::time::Duration::from_secs(5));
     Ok(())
+}
+
+/// The remote app calling, read before any await: a later step's `cx.by()` is that step's
+/// effect, not the caller.
+fn caller(cx: &Cx) -> String {
+    match cx.by() {
+        By::User(me) => me.clone(),
+        _ => String::new(),
+    }
+}
+
+/// A remote app cancels or pauses only its own requests: false when no live request of that id is
+/// in sight (as the broker answers), refused when it is another app's.
+fn mine(me: &str, name: &str, owner: Option<String>) -> aio::Result<bool> {
+    match owner {
+        None => Ok(false),
+        Some(o) if !me.is_empty() && o == me => Ok(true),
+        Some(_) => Err(aio::Rejected::denied(name, "is refused: another app's request")),
+    }
 }
 
 #[cfg(test)]

@@ -100,6 +100,14 @@ async fn broker() -> Option<Remote<Broker>> {
     Some(b)
 }
 
+/// Whose live request `id` is, as the door's copy of the broker shows it (remote apps' work
+/// only); `None`: no live request of that id is in sight.
+pub async fn owner(id: String) -> Option<String> {
+    let b = broker().await?;
+    let s = b.state();
+    s.reqs.iter().find(|r| r.id == id && aipro_contract::LIVE.contains(&r.status)).map(|r| r.app.clone())
+}
+
 /// Broker call `method`(`args`) handed on as door call `id`: its first step. Its pieces stream back
 /// as steps ([`next`]), its answer last.
 pub async fn relay(id: String, method: &'static str, args: Value) -> Step {
