@@ -7,15 +7,22 @@
 //! stops when no request waits for it any more, its process goes, its room turn ends.
 
 pub mod acquire;
+pub mod colorize;
 pub mod download;
 pub mod engines;
 pub mod events;
 mod flight;
+pub mod forecast;
 pub mod llama;
+pub mod media;
+pub mod music;
 mod py;
 pub mod room;
 pub mod run;
+pub mod speech;
 pub mod weights;
+pub mod whisper;
+mod worker;
 
 use std::future::Future;
 use std::path::Path;

@@ -27,10 +27,18 @@ pub trait Engine: Send + Sync {
     }
 }
 
-static ENGINES: [&dyn Engine; 1] = [&crate::llama::LLAMA];
+static ENGINES: &[&dyn Engine] = &[
+    &crate::llama::LLAMA,
+    &crate::whisper::WHISPER,
+    &crate::speech::SPEECH,
+    &crate::music::MUSIC,
+    &crate::colorize::COLORIZE,
+    &crate::forecast::FORECAST,
+    &crate::media::MEDIA,
+];
 
 pub fn engines() -> &'static [&'static dyn Engine] {
-    &ENGINES
+    ENGINES
 }
 
 pub fn engine_for(id: &str) -> Option<&'static dyn Engine> {

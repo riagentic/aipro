@@ -7,7 +7,6 @@ static PY: Dir = include_dir!("$CARGO_MANIFEST_DIR/py");
 
 /// The files of `at` (a file or a folder under `py/`), each as (its path
 /// relative to `at`'s folder, its bytes): `materialise`'s input.
-#[allow(dead_code)] // the speech, forecast and media engines use it
 pub(crate) fn files(at: &str) -> Vec<(&'static str, &'static [u8])> {
     if let Some(f) = PY.get_file(at) {
         let p = f.path().to_str().unwrap_or_default();
