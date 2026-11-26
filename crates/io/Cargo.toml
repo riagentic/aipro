@@ -7,9 +7,14 @@ publish.workspace = true
 [dependencies]
 aipro-contract = { path = "../contract" }
 aipro-runners = { path = "../runners" }
+aipro-sched = { path = "../sched" }
+aipro-media = { path = "../media" }
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 reqwest.workspace = true
 libc.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true

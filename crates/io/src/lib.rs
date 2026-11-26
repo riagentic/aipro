@@ -1,9 +1,12 @@
 //! aipro's I/O foundation: where things live, supervised engine processes,
 //! the hardware and runtime probe, blobs between apps, worker sources on
-//! disk. Linux; no aio.
+//! disk, other runtimes' models adopted, the OpenAI-compatible address.
+//! Linux; no aio.
 
+pub mod adopt;
 pub mod blobs;
 pub mod engine_src;
+pub mod openai_server;
 pub mod paths;
 pub mod probe;
 pub mod proc;
