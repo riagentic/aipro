@@ -1,0 +1,100 @@
+//! aipro's engine core: the engines it supervises (each owns its models' processes), one request
+//! routed to its engine, the GPU referee, model downloads and the user's own weights — and the llama
+//! engine (llama.cpp, Strata, Basalt). No aio: what the TS read from the `pool` cell comes in through
+//! [`Pool`], set once by the cell layer ([`set_pool`]).
+//!
+//! Cancelling is dropping: a request's future dropped mid-load leaves nothing behind — the load
+//! stops when no request waits for it any more, its process goes, its room turn ends.
+
+pub mod acquire;
+pub mod download;
+pub mod engines;
+pub mod events;
+mod flight;
+pub mod llama;
+pub mod room;
+pub mod run;
+pub mod weights;
+
+use std::future::Future;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aipro_io::probe::Probed;
+use aipro_io::proc::{GRACE, Proc};
+use aipro_runners::llama_plan::Fit;
+
+pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// What the engines read from and tell the `pool` cell.
+pub trait Pool: Send + Sync {
+    /// What `model`'s loads needed beyond its plan (`pool.fits`).
+    fn fit(&self, model: &str) -> Option<Fit>;
+    /// `None`: the plan was right — forget what was kept.
+    fn remember_fit(&self, model: &str, fit: Option<Fit>);
+    /// The machine now (`aipro_io::probe::hardware`, with Ollama's blob names).
+    fn probe(&self) -> BoxFut<'_, Probed>;
+    /// Each NVIDIA card's `(index, compute_cap)`, as last probed.
+    fn caps(&self) -> Vec<(String, String)>;
+    /// Ollama's loaded models, `(name, bytes)`: the referee frees them too.
+    fn ollama_loaded(&self) -> BoxFut<'_, Vec<(String, u64)>> {
+        Box::pin(room::ollama_loaded())
+    }
+    fn ollama_unload<'a>(&'a self, name: &'a str) -> BoxFut<'a, Result<(), String>> {
+        Box::pin(room::ollama_unload(name))
+    }
+}
+
+static POOL: RwLock<Option<Arc<dyn Pool>>> = RwLock::new(None);
+
+/// The cell layer's pool; engines run only once it is set.
+pub fn set_pool(p: Arc<dyn Pool>) {
+    *POOL.write().unwrap_or_else(|e| e.into_inner()) = Some(p);
+}
+
+pub(crate) fn pool() -> Result<Arc<dyn Pool>, String> {
+    POOL.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| "aipro's pool is not up yet".into())
+}
+
+pub(crate) fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+pub(crate) fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) async fn exists(p: impl AsRef<Path>) -> bool {
+    tokio::fs::metadata(p).await.is_ok()
+}
+
+/// Stop a process to the end even when the caller is cancelled meanwhile: a stop cut short after
+/// its TERM would leave one that ignores TERM running.
+pub(crate) async fn halt(p: Proc) {
+    let _ = tokio::spawn(async move { p.stop(GRACE).await }).await;
+}
+
+/// Engines on loopback: never through a proxy from the environment.
+pub(crate) static LOOPBACK: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder().no_proxy().connect_timeout(Duration::from_secs(10)).build().unwrap_or_default()
+});
+
+/// The internet (Hugging Face, GitHub): the environment's proxy, a stall ends the read.
+pub(crate) static NET: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("aipro") // GitHub's API refuses a request without one
+        .connect_timeout(Duration::from_secs(20))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+        .unwrap_or_default()
+});
+
+/// A short tool (tar, nvidia-smi) run to its end, bounded; killed when it outruns `limit` or its
+/// caller is gone. None: it did not start or did not end in time.
+pub(crate) async fn tool(cmd: &str, args: &[&str], limit: Duration) -> Option<std::process::Output> {
+    let out =
+        tokio::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+    tokio::time::timeout(limit, out).await.ok()?.ok()
+}

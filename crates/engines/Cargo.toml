@@ -1,0 +1,22 @@
+[package]
+name = "aipro-engines"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aipro-contract = { path = "../contract" }
+aipro-runners = { path = "../runners" }
+aipro-media = { path = "../media" }
+aipro-sched = { path = "../sched" }
+aipro-pick = { path = "../pick" }
+aipro-io = { path = "../io" }
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+reqwest.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

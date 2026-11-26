@@ -1,0 +1,145 @@
+//! Downloads against a local HTTP server: a network drop resumes from the part, a cancel keeps the
+//! part (the next try resumes it) until the model is dropped. A throwaway home; one test, as the
+//! environment is set before anything reads it.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aipro_engines::download::{download, downloading, drop_entry, entry_dir, fetch_entry};
+use aipro_engines::run::Progress;
+use aipro_media::catalog::{Engine, Entry};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+const N: usize = 200_000;
+const HALF: usize = N / 2;
+
+fn body() -> Vec<u8> {
+    (0..N).map(|i| (i % 251) as u8).collect()
+}
+
+/// Requests seen: (path, range header).
+type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+/// `/drop`: the first answer breaks off halfway · `/stall`: halfway, then nothing · `/resume`: the
+/// first answer stalls halfway. A range always gets the rest.
+async fn serve(seen: Seen) -> String {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut c, _)) = l.accept().await {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut req = vec![];
+                let mut b = [0u8; 1024];
+                while !req.ends_with(b"\r\n\r\n") {
+                    let n = c.read(&mut b).await.unwrap();
+                    assert!(n > 0);
+                    req.extend_from_slice(&b[..n]);
+                }
+                let req = String::from_utf8_lossy(&req).to_string();
+                let path = req.split(' ').nth(1).unwrap().to_string();
+                let range = req.lines().find_map(|l| l.strip_prefix("range: ").map(String::from));
+                seen.lock().unwrap().push((path.clone(), range.clone()));
+                let data = body();
+                if let Some(r) = range {
+                    let from: usize = r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\ncontent-range: bytes {from}-{}/{N}\r\nconnection: close\r\n\r\n",
+                        N - from,
+                        N - 1
+                    );
+                    c.write_all(head.as_bytes()).await.unwrap();
+                    c.write_all(&data[from..]).await.unwrap();
+                    return;
+                }
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {N}\r\nconnection: close\r\n\r\n");
+                c.write_all(head.as_bytes()).await.unwrap();
+                c.write_all(&data[..HALF]).await.unwrap();
+                c.flush().await.unwrap();
+                if path != "/drop" {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+            });
+        }
+    });
+    at
+}
+
+fn entry(id: &str, url: String) -> Entry {
+    Entry {
+        id: id.into(),
+        engine: Engine::Llama,
+        tasks: vec![],
+        repo: String::new(),
+        file: "x.bin".into(),
+        size_b: N as u64,
+        params: String::new(),
+        quant: String::new(),
+        family: String::new(),
+        url: Some(url),
+        also: None,
+        langs: None,
+        by: None,
+        snaps: None,
+        needs: None,
+        media: None,
+    }
+}
+
+fn part(e: &Entry) -> PathBuf {
+    entry_dir(e).join("x.bin.part")
+}
+
+#[test]
+fn downloads() {
+    let root = std::env::temp_dir().join(format!("aipro-engines-dl-{}", std::process::id()));
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(root.clone());
+    // SAFETY: the only test of this binary, before its runtime starts.
+    unsafe { std::env::set_var("AIPRO_HOME", root.join("home")) };
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let seen: Seen = Arc::default();
+        let at = serve(seen.clone()).await;
+
+        // a network drop: resumed from the part, whole in the end
+        let dest = root.join("a/x.bin");
+        let got = Mutex::new(vec![]);
+        download(&format!("{at}/drop"), &dest, &|n, t| got.lock().unwrap().push((n, t))).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        assert!(!root.join("a/x.bin.part").exists());
+        assert_eq!(*seen.lock().unwrap(), [("/drop".into(), None), ("/drop".into(), Some(format!("bytes={HALF}-")))]);
+        assert_eq!(got.lock().unwrap().last(), Some(&(N as u64, N as u64)));
+
+        // cancelled: the part stays for the next try, which resumes it
+        let e = entry("resume", format!("{at}/resume"));
+        let said: Arc<Mutex<Vec<Progress>>> = Arc::default();
+        let s = said.clone();
+        let show = downloading(Arc::new(move |p| s.lock().unwrap().push(p)), "x.bin".into());
+        assert!(tokio::time::timeout(Duration::from_secs(1), fetch_entry(&e, &show)).await.is_err());
+        assert_eq!(std::fs::metadata(part(&e)).unwrap().len(), HALF as u64);
+        let p = said.lock().unwrap()[0].clone();
+        assert_eq!((p.p.phase.as_deref(), p.p.note.as_deref()), (Some("download"), Some("x.bin · 0.00 of 0.00 GB")));
+        assert!(p.p.pct.is_some_and(|x| x > 0.0 && x <= 0.5), "{p:?}");
+        let path = fetch_entry(&e, &show).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), body());
+        assert_eq!(seen.lock().unwrap().last().unwrap().1, Some(format!("bytes={HALF}-")));
+
+        // one download per model: a second caller joins the first; the model dropped, its files go
+        let e = entry("stall", format!("{at}/stall"));
+        let before = seen.lock().unwrap().len();
+        let both = async { tokio::join!(fetch_entry(&e, &|_, _| {}), fetch_entry(&e, &|_, _| {})) };
+        assert!(tokio::time::timeout(Duration::from_secs(1), both).await.is_err());
+        assert_eq!(seen.lock().unwrap().len(), before + 1, "one request for both callers");
+        assert!(part(&e).exists());
+        drop_entry(&e).await;
+        assert!(!entry_dir(&e).exists());
+    });
+    drop(rt);
+}
