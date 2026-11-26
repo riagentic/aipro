@@ -69,12 +69,13 @@ struct Inner {
 struct State {
     child: Option<Running>,
     exit_code: Option<i32>,
+    /// The last start's exit, sent once it is fully over (log drained, pid file gone).
+    exited: Option<watch::Receiver<Option<i32>>>,
 }
 
 struct Running {
     pid: u32,
     stdin: Option<Arc<tokio::sync::Mutex<ChildStdin>>>,
-    exited: watch::Receiver<Option<i32>>,
 }
 
 /// How to start: `runs` is what its command line holds once running, when
@@ -133,12 +134,24 @@ impl Proc {
         self.0.say(line);
     }
 
+    /// Waits for the last start's process to end: its exit code (a signal
+    /// `s`: 128 + s), with every line it printed already in the log. None:
+    /// never started.
+    pub async fn wait(&self) -> Option<i32> {
+        let mut exited = lock(&self.0.state).exited.clone()?;
+        match exited.wait_for(Option::is_some).await {
+            Ok(code) => *code,
+            Err(_) => self.exit_code(), // the runtime is shutting down
+        }
+    }
+
     pub async fn start<S: AsRef<str>>(&self, cmd: &str, args: &[S], opts: Spawn) -> Result<(), String> {
         let i = &self.0;
         let _one = i.starting.lock().await;
         if self.running() {
             return Ok(());
         }
+        self.wait().await; // a stop still under way: never two at once
         reap(&i.run, &i.name).await;
         lock(&i.state).exit_code = None;
         let args: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
@@ -180,19 +193,22 @@ impl Proc {
         let mut child = spawn(c).await.map_err(|e| format!("failed to spawn {}: {e}", argv[0]))?;
         let pid = child.id().unwrap_or(0);
         let weak = Arc::downgrade(i);
-        if let Some(o) = child.stdout.take() {
-            tokio::spawn(pump(weak.clone(), o, true));
-        }
-        if let Some(e) = child.stderr.take() {
-            tokio::spawn(pump(weak.clone(), e, false));
-        }
+        let pumps = [
+            child.stdout.take().map(|o| tokio::spawn(pump(weak.clone(), o, true))),
+            child.stderr.take().map(|e| tokio::spawn(pump(weak.clone(), e, false))),
+        ];
         let stdin = child.stdin.take().map(|s| Arc::new(tokio::sync::Mutex::new(s)));
+        let file = pid_file(&i.run, &i.name);
+        // before the supervisor runs: it removes the file once the process is over
+        let wrote = write_pid(&i.run, &file, pid, opts.runs.as_deref().unwrap_or(cmd)).await;
         let (tx, exited) = watch::channel(None);
-        lock(&i.state).child = Some(Running { pid, stdin, exited });
-        tokio::spawn(wait(weak, child, tx));
-        write_pid(&i.run, &i.name, pid, opts.runs.as_deref().unwrap_or(cmd))
-            .await
-            .map_err(|e| format!("{}: {e}", pid_file(&i.run, &i.name).display()))
+        {
+            let mut s = lock(&i.state);
+            s.child = Some(Running { pid, stdin });
+            s.exited = Some(exited);
+        }
+        tokio::spawn(supervise(weak, child, pumps, file.clone(), tx));
+        wrote.map_err(|e| format!("{}: {e}", file.display()))
     }
 
     /// One line to a worker's stdin (needs `on_line`).
@@ -207,24 +223,36 @@ impl Proc {
         r.await.map_err(|e| format!("{}: {e}", self.0.name))
     }
 
-    /// TERM, then KILL after `grace` — to its whole group. Resolves once it is gone.
+    /// TERM, then KILL after `grace` — to its whole group. Resolves once it
+    /// is gone; dropped before that, the escalation still runs to the end.
     pub async fn stop(&self, grace: Duration) {
-        let Some(c) = lock(&self.0.state).child.take() else { return };
-        let mut exited = c.exited;
-        signal_group(c.pid, libc::SIGTERM);
-        if tokio::time::timeout(grace, exited.wait_for(Option::is_some)).await.is_err() {
-            signal_group(c.pid, libc::SIGKILL);
-            let _ = exited.wait_for(Option::is_some).await;
+        let (c, exited) = {
+            let mut s = lock(&self.0.state);
+            let Some(c) = s.child.take() else { return };
+            (c, s.exited.clone())
+        };
+        let Some(exited) = exited else { return };
+        let stop = async move {
+            escalate(c.pid, exited, grace).await;
+            drop(c.stdin); // open until then: a worker's EOF is not its stop
+        };
+        let _ = tokio::spawn(stop).await;
+    }
+}
+
+async fn escalate(pid: u32, mut exited: watch::Receiver<Option<i32>>, grace: Duration) {
+    signal_group(pid, libc::SIGTERM);
+    if tokio::time::timeout(grace, exited.wait_for(Option::is_some)).await.is_err() {
+        signal_group(pid, libc::SIGKILL);
+        let _ = exited.wait_for(Option::is_some).await;
+    }
+    // the leader is gone and its group KILLed (see `supervise`): let the rest die
+    for _ in 0..100 {
+        // SAFETY: signal 0 only checks the group exists.
+        if unsafe { libc::kill(-(pid as libc::pid_t), 0) } != 0 {
+            break;
         }
-        // the leader is gone and its group KILLed (see `wait`): let the rest die
-        for _ in 0..100 {
-            // SAFETY: signal 0 only checks the group exists.
-            if unsafe { libc::kill(-(c.pid as libc::pid_t), 0) } != 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let _ = tokio::fs::remove_file(pid_file(&self.0.run, &self.0.name)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -331,7 +359,16 @@ async fn pump(inner: Weak<Inner>, mut r: impl AsyncRead + Unpin, out: bool) {
     }
 }
 
-async fn wait(inner: Weak<Inner>, mut child: Child, tx: watch::Sender<Option<i32>>) {
+/// Waits for the process, then ends what it left, drains its output into the
+/// log, removes its pid file and records the exit — in that order, so a
+/// `wait`er sees all of it.
+async fn supervise(
+    inner: Weak<Inner>,
+    mut child: Child,
+    pumps: [Option<tokio::task::JoinHandle<()>>; 2],
+    file: PathBuf,
+    tx: watch::Sender<Option<i32>>,
+) {
     let pid = child.id().unwrap_or(0);
     let code = match child.wait().await {
         Ok(st) => st.code().or(st.signal().map(|s| 128 + s)).unwrap_or(-1),
@@ -340,6 +377,17 @@ async fn wait(inner: Weak<Inner>, mut child: Child, tx: watch::Sender<Option<i32
     // Whatever it left in its group (an engine's own workers) would hold
     // memory as orphans.
     signal_group(pid, libc::SIGKILL);
+    // its last lines; bounded: something that left the group may hold the pipes
+    let drained = async {
+        for p in pumps.into_iter().flatten() {
+            let _ = p.await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(2), drained).await;
+    // A later aipro must never reap this pid once reused — unless a new start owns the file now.
+    if tokio::fs::read_to_string(&file).await.is_ok_and(|r| parse_pid_file(&r).0 == pid) {
+        let _ = tokio::fs::remove_file(&file).await;
+    }
     if let Some(i) = inner.upgrade() {
         {
             let mut s = lock(&i.state);
@@ -401,9 +449,9 @@ fn pid_file(run: &Path, name: &str) -> PathBuf {
     run.join(format!("{name}.pid"))
 }
 
-async fn write_pid(run: &Path, name: &str, pid: u32, cmd: &str) -> std::io::Result<()> {
+async fn write_pid(run: &Path, file: &Path, pid: u32, cmd: &str) -> std::io::Result<()> {
     tokio::fs::create_dir_all(run).await?;
-    tokio::fs::write(pid_file(run, name), format!("{pid} {cmd}")).await
+    tokio::fs::write(file, format!("{pid} {cmd}")).await
 }
 
 /// `<pid> <cmd>` → (pid, cmd); a bad pid is 0.
@@ -637,9 +685,10 @@ mod tests {
         let rec = std::fs::read_to_string(d.path().join("t-exit.pid")).unwrap();
         let (pid, cmd) = parse_pid_file(&rec);
         assert!(pid > 1 && cmd == "sh", "{rec}");
-        assert!(until(|| p.exit_code().is_some()).await);
+        assert_eq!(p.wait().await, Some(3)); // no polling: the log is complete
         assert_eq!(p.exit_code(), Some(3));
         assert!(!p.running());
+        assert!(!d.path().join("t-exit.pid").exists(), "pid file outlived its process");
         let log = p.log();
         assert!(log[0].starts_with("[aipro] start t-exit: sh -c"));
         for l in ["out", "err", "[aipro] t-exit exited (code 3)"] {
@@ -647,6 +696,50 @@ mod tests {
         }
         assert!(!log.iter().any(|x| x.starts_with("noise")));
         assert_eq!(p.send("x").await, Err("t-exit is not running".into()));
+    }
+
+    #[tokio::test]
+    async fn wait_sees_every_line() {
+        let d = TempDir::new();
+        let p = Proc::new("t-wait", d.path(), None);
+        assert_eq!(p.wait().await, None); // never started
+        p.start(
+            "sh",
+            &["-c", "i=0; while [ $i -lt 2000 ]; do echo l$i; i=$((i+1)); done; printf tail; exit 7"],
+            Spawn::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(p.wait().await, Some(7));
+        let log = p.log();
+        let n = log.len();
+        assert_eq!(log[n - 3..], ["l1999", "tail", "[aipro] t-wait exited (code 7)"]);
+        assert_eq!(p.wait().await, Some(7)); // again: the same exit
+    }
+
+    #[tokio::test]
+    async fn pid_file_kept_when_no_longer_ours() {
+        let d = TempDir::new();
+        let p = Proc::new("t-handover", d.path(), None);
+        p.start("sh", &["-c", "read x"], Spawn { runs: Some("read x".into()), ..Spawn::default() }).await.unwrap();
+        let file = d.path().join("t-handover.pid");
+        std::fs::write(&file, "999999999 a newer start").unwrap();
+        p.stop(GRACE).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "999999999 a newer start");
+    }
+
+    #[tokio::test]
+    async fn stop_finishes_when_its_caller_gives_up() {
+        let d = TempDir::new();
+        let p = Proc::new("t-abandon", d.path(), None);
+        p.start("sh", &["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"], Spawn::default()).await.unwrap();
+        assert!(until(|| p.log().iter().any(|l| l == "ready")).await);
+        let pid = p.pid();
+        // TERM sent, then the caller is dropped mid-grace
+        assert!(tokio::time::timeout(Duration::from_millis(50), p.stop(Duration::from_millis(300))).await.is_err());
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), p.wait()).await, Ok(Some(137)));
+        assert!(!alive(pid));
+        assert!(!d.path().join("t-abandon.pid").exists());
     }
 
     #[tokio::test]
