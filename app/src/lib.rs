@@ -9,9 +9,11 @@ aio_shell::android_app!(aio_shell::android::App {
     window: aio_shell::Window::default(),
     setup: |cfg, dirs| {
         use app::ui::cells::{broker, pool, remote};
-        _ = pool::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
-        _ = broker::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
-        _ = remote::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
+        // As main.rs boots them (app::boot), the busy icon aside: Android has no tray.
+        let cells = app::boot::boot(cfg, dirs)?;
+        _ = pool::SOURCE.set(aio::Source::Local(cells.pool));
+        _ = broker::SOURCE.set(cells.broker);
+        _ = remote::SOURCE.set(aio::Source::Local(cells.remote));
         Ok(())
     },
 });

@@ -1,11 +1,14 @@
 //! remote: apps on other machines. The door open or shut, and one key per
 //! remote app (aipro keeps only each key's hash; the panel makes the key and
 //! shows it once). Off by default. The panel's alone.
-use aipro_sched::remote::RemoteApp;
+use aio::prelude::*;
+use aipro_sched::remote::{RemoteApp, bad_name};
+
+use crate::door;
 
 pub const DEFAULT_PORT: u16 = 7843;
 
-#[aio::cell(persist, shared, custom_default, id = "remote")]
+#[aio::cell(persist, shared, custom_default, id = "remote", visible = remote_for, diagnostics = false)]
 #[serde(rename_all = "camelCase")]
 pub struct Remote {
     /// The user let other machines in.
@@ -41,27 +44,120 @@ impl Default for Remote {
     }
 }
 
-#[aio::methods]
-#[allow(unused_variables, reason = "stubs: the cell port fills them")]
+/// The panel's alone: not an app's, not the door's.
+fn remote_for(r: &Remote, who: &Caller) -> Remote {
+    if who.role.is_some() { Remote::default() } else { r.clone() }
+}
+
+/// The door as it is now.
+#[aio::data]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub running: bool,
+    pub note: String,
+    pub apps: Vec<RemoteApp>,
+    pub addresses: Vec<String>,
+    pub cert_dir: String,
+}
+
+/// The door should be up and is not (crashed, port taken): try again, then say how it is.
+async fn look(reopen: Option<u16>) -> Seen {
+    if let Some(port) = reopen
+        && !door::status().running
+        && door::status().note.is_empty()
+    {
+        door::open(port).await;
+    }
+    let st = door::status();
+    Seen {
+        running: st.running,
+        note: st.note,
+        apps: door::remote_apps().await,
+        addresses: door::lan_addresses(),
+        cert_dir: door::cert_dir(),
+    }
+}
+
 impl Remote {
-    // stubs: panel calls
-    /// Open or shut the door to other machines. Async in aio.
-    pub fn allow(&mut self, on: bool) -> aio::Result {
-        aio::reject!("not ported yet")
+    /// The keys as they are now, or why they could not be kept (the panel shows it).
+    fn keys(&mut self, apps: Result<Vec<RemoteApp>, String>) {
+        match apps {
+            Ok(apps) => self.apps = apps,
+            Err(e) => self.note = e,
+        }
+    }
+}
+
+#[aio::methods]
+impl Remote {
+    #[every("2s")]
+    #[mode(first)]
+    pub async fn refresh(&mut self) -> aio::Result {
+        let s: Seen = look(self.allowed.then_some(self.port)).await;
+        self.running = s.running;
+        self.note = if self.allowed { s.note } else { String::new() };
+        self.apps = s.apps;
+        self.addresses = s.addresses;
+        self.cert_dir = s.cert_dir;
+        Ok(())
     }
 
-    /// The door's port (reopened when allowed). Async in aio.
-    pub fn set_port(&mut self, port: u16) -> aio::Result {
-        aio::reject!("not ported yet")
+    /// Open or shut the door to other machines.
+    pub async fn allow(&mut self, on: bool) -> aio::Result {
+        self.allowed = on;
+        let port = self.port;
+        let running: bool = async move {
+            match on {
+                true => door::open(port).await,
+                false => door::close().await,
+            }
+            door::status().running
+        }
+        .await;
+        self.running = running;
+        self.note = String::new();
+        Ok(())
     }
 
-    /// A key for a remote app: its hash only (the panel shows the key once). Async in aio.
-    pub fn add_app(&mut self, app: String, hash: String) -> aio::Result {
-        aio::reject!("not ported yet")
+    /// The door's port (reopened when allowed).
+    pub async fn set_port(&mut self, port: u16) -> aio::Result {
+        ensure!(port >= 1024, "a port from 1024 to 65535");
+        self.port = port;
+        if self.allowed {
+            async move {
+                door::close().await;
+                door::open(port).await;
+            }
+            .await;
+        }
+        Ok(())
     }
 
-    /// Revoke: the key stops working, and its live connection ends. Async in aio.
-    pub fn remove_app(&mut self, app: String) -> aio::Result {
-        aio::reject!("not ported yet")
+    /// A remote app's key, by its hash (the panel made the key and shows it once). A second key
+    /// for the same app replaces the first.
+    pub async fn add_app(&mut self, cx: &Cx, app: String, hash: String) -> aio::Result {
+        if let Some(no) = bad_name(&app) {
+            reject!("{no}");
+        }
+        ensure!(hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')), "a key hash");
+        let apps: Result<Vec<RemoteApp>, String> = door::issue(app, hash, cx.now() as u64).await;
+        self.keys(apps);
+        Ok(())
+    }
+
+    /// Revoke: the key stops working, and its live connection ends.
+    pub async fn remove_app(&mut self, app: String) -> aio::Result {
+        let reopen = self.allowed.then_some(self.port);
+        let apps: Result<Vec<RemoteApp>, String> = async move {
+            let apps = door::revoke(app).await?;
+            if let Some(port) = reopen {
+                door::close().await; // drops every connection; the others reconnect
+                door::open(port).await;
+            }
+            Ok(apps)
+        }
+        .await;
+        self.keys(apps);
+        Ok(())
     }
 }

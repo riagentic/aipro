@@ -1,7 +1,9 @@
 //! The panel, headless (aio's tests/ui.test.tsx): each tab from a seeded state,
-//! the tabs' navigation, and that each action calls its cell's method. The
-//! methods are stubs until the cell port, so a call's answer is their refusal.
+//! the tabs' navigation, and that each action calls its cell's method: its
+//! answer shows as the cell's new state, or as the method's refusal.
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Once};
 
 use aio::serde_json::to_value;
 use aio::testing::{Mount, TestUi, seeded_source};
@@ -90,8 +92,19 @@ fn req(id: &str, app: &str, status: Status, note: &str) -> Req {
     }
 }
 
+/// aipro's home for this test binary: what an action writes (the remote apps' keys) lands
+/// here, never in the user's.
+fn sandbox() {
+    static ONCE: Once = Once::new();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("ui-home-{}", std::process::id()));
+    // SAFETY: set once, before any test reads aipro's paths.
+    ONCE.call_once(|| unsafe { std::env::set_var("AIPRO_HOME", &dir) });
+    assert_eq!(aipro_io::paths::home(), dir, "aipro's home is the test's");
+}
+
 /// The panel on these cells' states.
 fn mount(p: Pool, b: Broker, r: Remote) -> TestUi {
+    sandbox();
     let (p, b, r) = (to_value(p).unwrap(), to_value(b).unwrap(), to_value(r).unwrap());
     Mount::default()
         .before(move || {
@@ -111,8 +124,27 @@ fn shows(ui: &mut TestUi, text: &str) -> bool {
     ui.text("css=.shell").contains(text)
 }
 
-fn refused(ui: &mut TestUi, method: &str) {
-    assert_eq!(ui.failures(), [format!("{method}: not ported yet")]);
+/// The calls since the last look were taken.
+#[track_caller]
+fn took(ui: &mut TestUi) {
+    assert_eq!(ui.failures(), Vec::<String>::new());
+}
+
+#[track_caller]
+fn refused(ui: &mut TestUi, why: &str) {
+    assert_eq!(ui.failures(), [why]);
+}
+
+fn pool_now(ui: &mut TestUi) -> Arc<Pool> {
+    ui.run(|| pool::HANDLE.read().state())
+}
+
+fn broker_now(ui: &mut TestUi) -> Arc<Broker> {
+    ui.run(|| broker::HANDLE.read().state())
+}
+
+fn remote_now(ui: &mut TestUi) -> Arc<Remote> {
+    ui.run(|| remote::HANDLE.read().state())
 }
 
 #[test]
@@ -124,14 +156,16 @@ fn overview_then_tasks_use_a_model_and_back_to_auto() {
     ui.click("tab-tasks");
     ui.until_contains("css=.main", "Translate");
     ui.click("use:text.translate:ollama/big:30b");
-    refused(&mut ui, "prefer");
+    took(&mut ui);
+    assert_eq!(pool_now(&mut ui).preferred.get(&TaskId::TextTranslate).map(String::as_str), Some("ollama/big:30b"));
 
     let mut p = seed_pool();
     p.preferred = BTreeMap::from([(TaskId::TextTranslate, "ollama/big:30b".to_string())]);
     let mut ui = panel(p);
     ui.click("tab-tasks");
     ui.click("auto:text.translate");
-    refused(&mut ui, "prefer");
+    took(&mut ui);
+    assert!(pool_now(&mut ui).preferred.is_empty());
 }
 
 #[test]
@@ -153,7 +187,8 @@ fn default_models_choose_one_per_task_then_back_to_recommended() {
     ui.until_contains("css=.main", "Recommended — ");
     assert_eq!(ui.value("default:text.translate"), "");
     ui.select("default:text.translate", "ollama/mid:8b");
-    refused(&mut ui, "prefer");
+    took(&mut ui);
+    assert_eq!(pool_now(&mut ui).preferred.get(&TaskId::TextTranslate).map(String::as_str), Some("ollama/mid:8b"));
 
     let mut p = seed_pool();
     p.preferred = BTreeMap::from([(TaskId::TextTranslate, "ollama/mid:8b".to_string())]);
@@ -162,7 +197,8 @@ fn default_models_choose_one_per_task_then_back_to_recommended() {
     ui.until_contains("css=.main", "your choice");
     assert_eq!(ui.value("default:text.translate"), "ollama/mid:8b");
     ui.click("reset:text.translate");
-    refused(&mut ui, "prefer");
+    took(&mut ui);
+    assert!(pool_now(&mut ui).preferred.is_empty());
 }
 
 #[test]
@@ -198,14 +234,18 @@ fn requests_reorder_cancel_and_clear_call_the_broker() {
     assert_eq!(ui.count(".main .w-pos"), 2, "one queue, numbered");
     assert!(ui.text("css=.main").contains("#2"));
     ui.click("next:q1");
-    refused(&mut ui, "reorder");
+    took(&mut ui);
     ui.click("later:q2");
-    refused(&mut ui, "reorder");
+    took(&mut ui);
+    let boosts: Vec<_> = broker_now(&mut ui).reqs.iter().map(|r| r.boost).collect();
+    assert_eq!(boosts, [Some(1), Some(-1)], "q1 to the front, q2 behind it");
     assert_eq!(ui.attr("cancel:q1", "aria-label").as_deref(), Some("Drop"));
     ui.click("cancel:q1");
-    refused(&mut ui, "cancel");
+    took(&mut ui);
+    assert!(broker_now(&mut ui).cancelling.contains("q1"), "it leaves at its next look");
     ui.click("clear-done");
-    refused(&mut ui, "clear_done");
+    took(&mut ui);
+    assert_eq!(broker_now(&mut ui).reqs.len(), 2, "live requests stay");
 }
 
 #[test]
@@ -215,10 +255,12 @@ fn settings_gpu_reserve_defaults_to_4_gb_on_a_display_gpu() {
     ui.until_contains("css=.main", "GPU memory kept free");
     assert_eq!(ui.value("reserve:nvidia:0"), "4");
     ui.select("reserve:nvidia:0", "8");
-    refused(&mut ui, "set_reserve");
+    took(&mut ui);
+    assert_eq!(pool_now(&mut ui).reserves.get("nvidia:0"), Some(&(8 * aipro_runners::hw::GB)));
     assert_eq!(ui.value("max-wait"), "86400000", "a day by default");
     ui.select("max-wait", "3600000");
-    refused(&mut ui, "set_max_wait");
+    took(&mut ui);
+    assert_eq!(broker_now(&mut ui).max_wait_ms, 3_600_000);
 }
 
 #[test]
@@ -253,11 +295,16 @@ fn apps_reorder_pause_and_solo_call_the_broker() {
     assert!(ui.disabled("up:app-a"), "the first can't go higher");
     assert!(ui.disabled("down:app-b"), "the last can't go lower");
     ui.click("up:app-b");
-    refused(&mut ui, "move_app");
+    took(&mut ui);
     ui.click("pause:app-a");
-    refused(&mut ui, "pause_app");
+    took(&mut ui);
     ui.click("solo:app-b");
-    refused(&mut ui, "solo_app");
+    took(&mut ui);
+    let p = broker_now(&mut ui).policy.clone();
+    assert_eq!(
+        (p.order, p.paused, p.solo),
+        (vec!["app-b".into(), "app-a".into()], vec!["app-a".into()], Some("app-b".into()))
+    );
     assert!(ui.absent("forget:app-a"), "a connected app stays");
 
     let mut b = Broker { apps: BTreeMap::from([app("app-a", 1, 1), app("app-b", 2, now)]), ..Broker::default() };
@@ -269,9 +316,11 @@ fn apps_reorder_pause_and_solo_call_the_broker() {
     assert_eq!(ui.text("pause:app-a"), "Resume");
     assert_eq!(ui.text("solo:app-b"), "End solo");
     ui.click("solo-off");
-    refused(&mut ui, "solo_app");
+    took(&mut ui);
     ui.click("forget:app-a");
-    refused(&mut ui, "forget_app");
+    took(&mut ui);
+    let b = broker_now(&mut ui);
+    assert_eq!((b.policy.solo.clone(), b.apps.keys().cloned().collect::<Vec<_>>()), (None, vec!["app-b".to_string()]));
 }
 
 fn lease(id: &str, app: &str, m: &Model, task: Cap) -> Lease {
@@ -351,16 +400,19 @@ fn models_downloads_listed_apart_with_progress_and_cancel_own_models_deletable()
     assert!(ui.present("delete:llama/mine-1b"));
     assert!(!ui.text("css=.main").contains("llama/get-1b"), "downloads stay off the Local list");
     ui.click("delete:llama/mine-1b");
-    refused(&mut ui, "remove");
+    took(&mut ui);
+    let said =
+        || pool::HANDLE.read().state().error.as_deref().is_some_and(|e| e.starts_with("delete llama/mine-1b: /x: "));
+    ui.until("its path's error shown", said);
     ui.click("models-get");
     ui.until_contains("css=.main", "40%");
     assert!(ui.present("cancel:llama/get-1b"));
-    assert!(!ui.text("css=.main").contains("llama/mine-1b"), "on-disk models stay off Download");
+    assert!(ui.absent("delete:llama/mine-1b"), "on-disk models stay off Download");
     ui.click("cancel:llama/get-1b");
-    refused(&mut ui, "cancel_download");
+    took(&mut ui);
     ui.click("models-all");
     ui.click("load:ollama/small:2b");
-    refused(&mut ui, "set_loaded");
+    took(&mut ui);
 }
 
 #[test]
@@ -378,17 +430,18 @@ fn engines_start_stop_and_show_their_log() {
         log: vec![],
     };
     let mut p = seed_pool();
-    p.engines = vec![engine("whisper", EngineState::Stopped), engine("speech", EngineState::Ready)];
+    // Engines no machine has: a test starts nothing.
+    p.engines = vec![engine("alpha", EngineState::Stopped), engine("beta", EngineState::Ready)];
     let mut ui = panel(p);
     ui.click("tab-engines");
-    ui.click("start:whisper");
-    refused(&mut ui, "set_engine");
-    ui.click("stop:speech");
-    refused(&mut ui, "set_engine");
+    ui.click("start:alpha");
+    refused(&mut ui, "set_engine: unknown engine alpha");
+    ui.click("stop:beta");
+    refused(&mut ui, "set_engine: unknown engine beta");
     assert!(ui.absent("text=no output yet"));
-    ui.click("LogWhisperButton");
+    ui.click("LogAlphaButton");
     assert!(ui.present("text=no output yet"));
-    assert_eq!(ui.text("css=.main .row:has(.disc.open) b"), "WHISPER");
+    assert_eq!(ui.text("css=.main .row:has(.disc.open) b"), "ALPHA");
 }
 
 #[test]
@@ -408,17 +461,23 @@ fn settings_apps_on_other_machines_address_keys_revoke() {
     assert!(shows(&mut ui, "https://192.0.2.10:7843"), "the address remote apps use");
     assert!(shows(&mut ui, "key since 1/1/1970"));
     ui.click("revoke:isay@laptop");
-    refused(&mut ui, "remove_app");
+    took(&mut ui);
     assert!(ui.disabled("remote-add"), "a name first");
     ui.type_text("remote-name", "isay@desk");
     ui.click("remote-add");
-    refused(&mut ui, "add_app");
-    assert!(ui.absent("remote-hide-key"), "no key shown for a key aipro didn't take");
+    took(&mut ui);
+    assert!(ui.present("remote-hide-key"), "the key, shown once");
+    // Kept by its hash once the file is written; the revoked one gone.
+    let kept = || remote::HANDLE.read().state().apps.iter().map(|a| a.app.clone()).collect::<Vec<_>>() == ["isay@desk"];
+    ui.until("the new key kept", kept);
     ui.uncheck("remote-allow");
-    refused(&mut ui, "allow");
+    took(&mut ui);
     ui.set_value("remote-port", "7850");
     ui.blur("remote-port");
-    refused(&mut ui, "set_port");
+    took(&mut ui);
+    let r = remote_now(&mut ui);
+    assert_eq!((r.allowed, r.port), (false, 7850));
+    _ = std::fs::remove_dir_all(aipro_io::paths::home());
 }
 
 #[test]

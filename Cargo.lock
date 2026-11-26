@@ -119,11 +119,14 @@ dependencies = [
  "aio-rs",
  "aio-rs-shell",
  "aipro-contract",
+ "aipro-engines",
  "aipro-io",
  "aipro-media",
  "aipro-pick",
  "aipro-runners",
  "aipro-sched",
+ "serde",
+ "tokio",
 ]
 
 [[package]]

@@ -36,6 +36,9 @@ aipro-media = { path = "crates/media" }
 aipro-sched = { path = "crates/sched" }
 aipro-io = { path = "crates/io" }
 aipro-pick = { path = "crates/pick" }
+aipro-engines = { path = "crates/engines" }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+serde = { workspace = true, features = ["rc"] }
 # The tray's routes and the busy icon (aio_shell::desktop).
 aio-shell = { package = "aio-rs-shell", path = "../aio-v2-wt-compat/crates/aio-shell", default-features = false }
 

@@ -11,7 +11,10 @@ dir = "ltr"             # ltr | rtl | auto: the page's direction, never guessed 
 # maintainer = "Name <email>" # the Debian package's: ax build --deb asks for it
 
 [history]
-keep = "90d"            # how long the event log keeps every step
+# Each step of a request (its input, the pieces it streamed) is a logged step:
+# kept an hour, never stepped through, so prompts and answers don't linger.
+keep = "1h"
+travel = false
 
 [capabilities]
 network = []            # hosts aio may reach besides this machine: "api.example.org", "*.example.org", "lan", "*"

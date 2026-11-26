@@ -12,12 +12,16 @@ static TRAY: [Item; 4] =
 fn main() -> std::io::Result<()> {
     let cfg = aio::config!();
     let Start::Run(dirs) = aio_shell::start(&cfg, aio::app_version!())? else { return Ok(()) };
-    // cell port: the three cells open on this app's store, for the panel alone. Serving
-    // other apps (aio callers over the local socket, the door, the OpenAI address), the
-    // 2 s probes and sweeps, and reaping engines at start go here with the cells' logic.
-    _ = pool::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
-    _ = broker::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
-    _ = remote::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
+    // The cells, served to aio apps on aio's local socket (proven callers), the 2 s probes and
+    // sweeps, the engines reaped and the OpenAI-compatible address opened: app::boot.
+    let cells = app::boot::boot(&cfg, &dirs)?;
+    // The busy icon follows the broker from here, window shown or not.
+    if let aio::Source::Local(b) = &cells.broker {
+        app::busy::follow(b);
+    }
+    _ = pool::SOURCE.set(aio::Source::Local(cells.pool));
+    _ = broker::SOURCE.set(cells.broker);
+    _ = remote::SOURCE.set(aio::Source::Local(cells.remote));
     // A service other apps depend on: closing the window hides it; the tray's
     // Quit (or `ax stop`) ends aipro.
     let tray = Tray { tooltip: Some("aipro — local AI for aio apps"), close_to_tray: true, menu: &TRAY };

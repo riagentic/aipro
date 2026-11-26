@@ -1,0 +1,308 @@
+//! The broker with an engine behind it, on the wall clock as the app runs it: a stand-in engine
+//! (registered as the music runtime) that holds one model at a time, loads in 100 ms, refuses a
+//! load while the model it holds is in use ("busy: …", as aipro's referee says it), streams its
+//! words and runs as long as a request's `params.ms` says. aio's tests/sim.test.ts asks the rules
+//! never to lose to plain FIFO; the pure rules are simulated in crates/sched/tests/sim.rs, these
+//! run them through the cell, its queue and its parallel calls.
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, Once};
+use std::time::{Duration, Instant};
+
+use aio::Handle;
+use aio::serde_json::{Value, json};
+use aipro::broker::{Broker, BrokerCalls};
+use aipro::pool::{Pool, PoolCalls, Snapshot};
+use aipro_contract::{Cap, Chunk, Output, Reply, Response, Status};
+use aipro_engines::BoxFut;
+use aipro_engines::engines::Engine;
+use aipro_engines::run::{Progress, RunCtx};
+use aipro_pick::models::{Model, RuntimeId};
+use aipro_runners::hw::{Gpu, Hw};
+use aipro_sched::engine::EngineInfo;
+
+const LOAD: Duration = Duration::from_millis(100);
+
+#[derive(Default)]
+struct Fake {
+    loaded: Option<String>,
+    loads: u32,
+    running: usize,
+    most: usize,
+}
+
+static FAKE: Mutex<Fake> = Mutex::new(Fake { loaded: None, loads: 0, running: 0, most: 0 });
+
+fn fake() -> MutexGuard<'static, Fake> {
+    FAKE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+struct Stand;
+
+impl Engine for Stand {
+    fn id(&self) -> &'static str {
+        "music"
+    }
+    fn info(&self) -> BoxFut<'_, Result<(EngineInfo, Vec<Model>), String>> {
+        Box::pin(async { Err("a test's stand-in".into()) })
+    }
+    fn run(&self, ctx: RunCtx) -> BoxFut<'_, Result<Output, String>> {
+        Box::pin(run(ctx))
+    }
+    fn start(&self) -> BoxFut<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn stop(&self) -> BoxFut<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Counts a run while it lives (a cancel drops it mid-sleep).
+struct Running;
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        fake().running -= 1;
+    }
+}
+
+async fn run(ctx: RunCtx) -> Result<Output, String> {
+    let id = ctx.model.id.clone();
+    let load = {
+        let mut f = fake();
+        match &f.loaded {
+            Some(m) if *m == id => false,
+            Some(m) if ctx.in_use.contains(m) => return Err(format!("busy: {m} is in use")),
+            _ => {
+                (f.loaded, f.loads) = (Some(id.clone()), f.loads + 1);
+                true
+            }
+        }
+    };
+    if load {
+        (ctx.progress)(Progress::new("load", None, None));
+        tokio::time::sleep(LOAD).await;
+        shown_loaded(&id);
+    }
+    let _on = {
+        let mut f = fake();
+        f.running += 1;
+        f.most = f.most.max(f.running);
+        Running
+    };
+    (ctx.progress)(Progress::new("generate", None, None));
+    let text = ctx.input.text.clone().unwrap_or_default();
+    let value = match ctx.task {
+        Cap::Transcribe => json!({
+            "text": "dobrý den. jak se máte",
+            "lang": "cs",
+            "segments": [
+                { "start": 0, "end": 1, "text": "dobrý den.", "words": [] },
+                { "start": 1, "end": 2, "text": " ", "words": [] },
+                { "start": 2, "end": 3, "text": "jak se máte", "words": [] },
+            ],
+            "toEnglish": true,
+        }),
+        Cap::Translate => json!(format!("EN {}", text.trim())),
+        _ => {
+            for w in text.split_whitespace() {
+                (ctx.chunk)(Chunk::Delta { text: format!("{w} ") });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            json!(text.to_uppercase())
+        }
+    };
+    let ms = ctx.params.get("ms").and_then(Value::as_u64).unwrap_or(50);
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+    Ok(Output::Value { value })
+}
+
+/// The pool's next probe: `id` in memory, the stand-in's others not.
+fn shown_loaded(id: &str) {
+    let p = aipro::links::pool().expect("wired");
+    let s = p.state();
+    let models = s.models.iter().cloned().map(|mut m| {
+        if m.runtime == RuntimeId::Music {
+            m.loaded = m.id == id;
+        }
+        m
+    });
+    let snap = Snapshot {
+        hw: s.hw.clone(),
+        runtimes: s.runtimes.clone(),
+        models: models.collect(),
+        at: s.at + 1,
+        engines: None,
+    };
+    p.apply(snap).expect("the probe applies");
+}
+
+fn model(name: &str, tasks: &[Cap], loaded: bool) -> Model {
+    let mut m = Model::new(name, RuntimeId::Music, true);
+    (m.id, m.tasks, m.size_b, m.loaded) = (format!("music/{name}"), tasks.to_vec(), 100_000, loaded);
+    m
+}
+
+static STAND: Stand = Stand;
+
+/// One 24 GB GPU, 64 GB of RAM.
+fn hw() -> Hw {
+    let gb = 1_000_000_000;
+    let gpu = Gpu {
+        id: "nvidia:0".into(),
+        name: "GPU".into(),
+        total_b: 24 * gb,
+        used_b: 2 * gb,
+        util: 0.0,
+        display: false,
+        procs: None,
+    };
+    Hw { gpus: vec![gpu], ram_total_b: 64 * gb, ram_used_b: 16 * gb, cpu: "cpu".into(), cores: 16, cpu_load: 5.0 }
+}
+
+/// aipro's home for this test binary, never the user's.
+fn sandbox() {
+    static ONCE: Once = Once::new();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-home-{}", std::process::id()));
+    // SAFETY: set once, before any test reads aipro's paths.
+    ONCE.call_once(|| unsafe { std::env::set_var("AIPRO_HOME", &dir) });
+    assert_eq!(aipro_io::paths::home(), dir, "aipro's home is the test's");
+}
+
+struct World {
+    broker: Handle<Broker>,
+    _x: MutexGuard<'static, ()>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        _ = std::fs::remove_dir_all(aipro_io::paths::home());
+    }
+}
+
+/// The cells wired as the app wires them, with these models; the stand-in holding `loaded`.
+fn world(models: Vec<Model>) -> World {
+    let x = aio::testing::exclusive();
+    sandbox();
+    aipro::world::register(&STAND);
+    *fake() = Fake { loaded: models.iter().find(|m| m.loaded).map(|m| m.id.clone()), ..Fake::default() };
+    let (pool, broker) = (Handle::<Pool>::memory(), Handle::<Broker>::memory());
+    aipro::links::wire(&pool, &broker);
+    pool.apply(Snapshot { hw: hw(), runtimes: vec![], models, at: 1, engines: None }).unwrap();
+    World { broker, _x: x }
+}
+
+fn ask(w: &World, app: &str, model: &str, req: Value) -> aio::Answer<Response> {
+    w.broker.ask(app.into(), json!({ "model": model }), req, None).expect("asked")
+}
+
+fn out(r: Response) -> Value {
+    match r {
+        Reply::Ok(d) => match d.output {
+            Output::Value { value } => value,
+            Output::Files { .. } => panic!("files"),
+        },
+        Reply::Declined(d) => panic!("declined: {}", d.reason),
+    }
+}
+
+async fn until(what: &str, f: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !f() {
+        assert!(Instant::now() < end, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn two_asks_run_side_by_side() {
+    let w = world(vec![model("a", &[Cap::Text], true)]);
+    let started = Instant::now();
+    let req = |id: &str| json!({ "v": 1, "id": id, "input": { "text": "hi" }, "params": { "ms": 300 } });
+    let (x, y) = tokio::join!(ask(&w, "app-a", "music/a", req("p1")), ask(&w, "app-b", "music/a", req("p2")));
+    assert_eq!((out(x.unwrap()), out(y.unwrap())), (json!("HI"), json!("HI")));
+    assert_eq!(fake().most, 2, "both on the engine at once");
+    assert!(started.elapsed() < Duration::from_millis(550), "side by side: {:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn an_ask_streams_its_words_and_answers_what_served_it() {
+    let w = world(vec![model("a", &[Cap::Text], false)]);
+    let mut pieces = aipro::runs::subscribe("s1");
+    let r =
+        ask(&w, "app-a", "music/a", json!({ "v": 1, "id": "s1", "input": { "text": "one two three" } })).await.unwrap();
+    let Reply::Ok(done) = &r else { panic!("declined") };
+    assert_eq!((done.id.as_str(), done.served.model.as_str()), ("s1", "music/a"));
+    assert_eq!(out(r), json!("ONE TWO THREE"));
+    let mut words = String::new();
+    let mut phases = vec![];
+    while let Ok(c) = pieces.try_recv() {
+        match c {
+            Chunk::Delta { text } => words.push_str(&text),
+            Chunk::Progress(p) => phases.extend(p.phase),
+        }
+    }
+    assert_eq!(words, "one two three ");
+    assert_eq!(phases, ["load", "generate"], "its load, then its run");
+    let st = w.broker.state();
+    let row = st.reqs.iter().find(|r| r.id == "s1").unwrap();
+    assert_eq!((row.status, row.pct), (Status::Done, 1.0));
+    assert!(st.load_ms.contains_key("music/a"), "its load timed");
+    assert!(st.leases.is_empty(), "the one-shot lease is gone");
+}
+
+#[tokio::test]
+async fn cancel_stops_a_running_request_at_once() {
+    let w = world(vec![model("a", &[Cap::Text], true)]);
+    let started = Instant::now();
+    let r = ask(
+        &w,
+        "app-a",
+        "music/a",
+        json!({ "v": 1, "id": "c1", "input": { "text": "x" }, "params": { "ms": 10_000 } }),
+    );
+    until("it runs", || fake().running == 1).await;
+    assert!(w.broker.cancel("c1".into()).unwrap());
+    let r = r.await.unwrap();
+    let Reply::Declined(d) = r else { panic!("served") };
+    assert_eq!(d.reason, "cancelled");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(w.broker.state().reqs[0].status, Status::Cancelled);
+    assert_eq!(fake().running, 0, "the engine stopped computing");
+}
+
+#[tokio::test]
+async fn alternating_models_load_less_than_fifo_and_every_ask_is_answered() {
+    // Two apps, two models, one fits at a time: asked A B A B. FIFO loads four times; aipro serves
+    // the second A while A is in, and B once A's grace (its load + 2 s) is over: two loads.
+    let w = world(vec![model("a", &[Cap::Text], false), model("b", &[Cap::Text], false)]);
+    let req = |id: &str| json!({ "v": 1, "id": id, "input": { "text": "x" }, "params": { "ms": 100 } });
+    let asks = [
+        ("app-1", "music/a", "r1"),
+        ("app-2", "music/b", "r2"),
+        ("app-1", "music/a", "r3"),
+        ("app-2", "music/b", "r4"),
+    ];
+    let answers: Vec<_> = asks.iter().map(|(app, m, id)| ask(&w, app, m, req(id))).collect();
+    let mut ok = 0;
+    for a in answers {
+        out(a.await.unwrap());
+        ok += 1;
+    }
+    assert_eq!((ok, fake().loads), (4, 2), "all answered, two loads (FIFO: four)");
+    let st = w.broker.state();
+    let ran = |id: &str| st.reqs.iter().find(|r| r.id == id).and_then(|r| r.ran).unwrap();
+    assert!(ran("r3") < ran("r2"), "the second A ran while A was in");
+}
+
+#[tokio::test]
+async fn a_transcript_its_model_could_not_translate_comes_back_in_english() {
+    let w = world(vec![model("ear", &[Cap::Transcribe], true), model("tr", &[Cap::Translate], false)]);
+    let req = json!({ "v": 1, "id": "t1", "input": { "audio": "a.wav" } });
+    let r = w.broker.ask("app-a".into(), json!({ "task": "speech.transcribe" }), req, None).unwrap().await.unwrap();
+    let v = out(r);
+    // As aio joins them: the blank segment, kept, between the two.
+    assert_eq!(v["text"], json!("EN dobrý den.   EN jak se máte"), "{v}");
+    let segs: Vec<&str> = v["segments"].as_array().unwrap().iter().map(|s| s["text"].as_str().unwrap()).collect();
+    assert_eq!(segs, ["EN dobrý den.", " ", "EN jak se máte"], "blank segments kept as they were");
+    assert!(w.broker.state().leases.is_empty(), "the translation's lease is gone too");
+}

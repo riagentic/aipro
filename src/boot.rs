@@ -1,0 +1,100 @@
+//! aipro's boot (aio's `src/provider.ts`): the three cells on the app's store, served on the one
+//! socket aio apps' `peer("aipro")` finds, each caller proven as itself; the engines and a door
+//! a crashed aipro left behind reaped; the OpenAI-compatible address opened; and all of it let go
+//! in order when aipro stops.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use aio::prelude::*;
+use aio::{Source, config::Config, http::Http, paths::AppDirs};
+use aipro_contract::PEER_TYPES;
+use aipro_sched::remote::DOOR;
+
+use crate::broker::{Broker, BrokerCalls};
+use crate::pool::{Pool, PoolCalls};
+use crate::remote::{Remote, RemoteCalls};
+use crate::{door, links};
+
+/// The booted cells: the broker is the served app cell, the pool and the remote are served
+/// beside it.
+pub struct Booted {
+    pub pool: Handle<Pool>,
+    pub broker: Source<Broker>,
+    pub remote: Handle<Remote>,
+}
+
+/// A cell on the app's store, its schedules running, closed with the app.
+fn local<T: Cell>(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Handle<T>> {
+    let s = match &dirs.port_of {
+        Some(app) => Source::<T>::open_aio(&dirs.store, app),
+        None => Source::<T>::open(&dirs.store),
+    };
+    let Source::Local(h) = s.map_err(|e| std::io::Error::other(e.0))? else { unreachable!("a store is local") };
+    h.store(|st| st.keep_history(cfg.history.keep)).map_err(|e| std::io::Error::other(e.0))?;
+    Ok(h)
+}
+
+pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
+    let pool = local::<Pool>(cfg, dirs)?;
+    let remote = local::<Remote>(cfg, dirs)?;
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stop = stopping.clone();
+    let http = Http::default()
+        // A caller app is who it proves to be (aio's `peer()`): leases, limits and the Apps
+        // tab key on that. The door speaks for apps on other machines.
+        .resolve_peer(|app| {
+            let role = if app == DOOR { "door" } else { "app" };
+            Some(Caller { by: By::User(app.into()), role: Some(role.into()) })
+        })
+        // A caller app went away: its leases end with it (shutting down: every lease ends
+        // anyway, and the cell takes no writes).
+        .on_link(move |p| {
+            if !p.online
+                && p.user != DOOR
+                && !stop.load(Ordering::Relaxed)
+                && let Some(b) = links::broker()
+            {
+                _ = b.dropApp(p.user.clone());
+            }
+        })
+        .door_links(true)
+        .peer_types(PEER_TYPES)
+        .cell(pool.clone())
+        .cell(remote.clone());
+    let broker = Source::<Broker>::for_app_with(cfg, dirs, http)?;
+    let Source::Local(b) = &broker else { unreachable!("aipro serves its own store") };
+    links::wire(&pool, b);
+    let (p, r) = (pool.clone(), remote.clone());
+    aio::rt().spawn(async move {
+        // Engines (and a door) a crashed or killed aipro left running would hold GPU memory
+        // and ports forever.
+        aipro_engines::engines::reap_all().await;
+        aipro_io::proc::reap(&aipro_io::paths::run(), "door").await;
+        if let Ok(a) = p.refresh() {
+            _ = a.await;
+        }
+        if let Ok(a) = r.refresh() {
+            _ = a.await; // reopens the door when other machines are allowed
+        }
+        // Programs that are not aio apps: http://127.0.0.1:7844/v1 (OpenAI's API).
+        let home = aipro_io::paths::home().to_path_buf();
+        match aipro_io::openai_server::up(Arc::new(links::OpenAi), home, aipro_io::openai_server::port()).await {
+            Ok(h) => *OPENAI.lock().unwrap_or_else(|e| e.into_inner()) = Some(h),
+            Err(e) => aio::warn!("{e}"),
+        }
+    });
+    aio::on_stopping(move || {
+        stopping.store(true, Ordering::Relaxed);
+        let openai = OPENAI.lock().unwrap_or_else(|e| e.into_inner()).take();
+        aio::rt().block_on(async {
+            if let Some(h) = openai {
+                aipro_io::openai_server::down(h).await;
+            }
+            door::close().await;
+            aipro_engines::engines::stop_all().await;
+        });
+    });
+    Ok(Booted { pool, broker, remote })
+}
+
+static OPENAI: std::sync::Mutex<Option<aipro_io::openai_server::Handle>> = std::sync::Mutex::new(None);

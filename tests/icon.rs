@@ -1,15 +1,14 @@
 //! The busy icon (its own test binary: the icon's state is the process's).
 //! While a request runs, a light runs round the window's and the tray's icon;
-//! the tray's tooltip says what runs, what waits and what is in memory.
-use aio::serde_json::to_value;
-use aio::testing::{Mount, seeded_source};
+//! the tray's tooltip says what runs, what waits and what is in memory. It
+//! follows the broker (window shown or not); off only at the 5 s look.
+use std::sync::Arc;
+
 use aio_shell::desktop::{Showing, icon_state};
-use aipro::broker::Broker;
-use aipro::pool::Pool;
-use aipro::ui::cells::{broker, pool};
+use aipro::broker::{Broker, PoolFacts};
+use aipro::busy::Busy;
 use aipro_contract::{Req, Status};
 use aipro_pick::models::{Model, RuntimeId};
-
 fn running(id: &str, model: &str) -> Req {
     Req {
         id: id.into(),
@@ -32,24 +31,22 @@ fn running(id: &str, model: &str) -> Req {
 }
 
 #[test]
-fn a_running_request_lights_the_icons_and_the_tooltip_says_what_runs() {
+fn a_running_request_lights_the_icons_until_the_5s_look_finds_it_idle() {
     let mut m = Model::new("mid:8b", RuntimeId::Ollama, true);
     m.loaded = true;
-    let p = to_value(Pool { models: vec![m], ..Pool::default() }).unwrap();
-    let b = to_value(Broker { reqs: vec![running("a1", "ollama/mid:8b")], ..Broker::default() }).unwrap();
-    let mut ui = Mount::default()
-        .before(move || {
-            *pool::HANDLE.write() = seeded_source(p.clone());
-            *broker::HANDLE.write() = seeded_source(b.clone());
-        })
-        .app(aipro::App);
-    let busy = Showing::Animated { frames: 16, fps: 10 };
+    let pool = PoolFacts { models: Arc::new(vec![m]), ..PoolFacts::default() };
+    let busy = Busy::default();
+    let working = Broker { reqs: vec![running("a1", "ollama/mid:8b")], pool: pool.clone(), ..Broker::default() };
+    busy.look(&working, false);
+    let on = Showing::Animated { frames: 16, fps: 10 };
     let now = icon_state();
-    assert_eq!((now.window, now.tray), (busy, busy));
+    assert_eq!((now.window, now.tray), (on, on));
     assert_eq!(now.tooltip.as_deref(), Some("aipro — 1 running · 0 queued\nmid:8b · loaded"));
 
-    let idle = to_value(Broker::default()).unwrap();
-    ui.run(move || *broker::HANDLE.write() = seeded_source(idle.clone()));
+    let idle = Broker { pool, ..Broker::default() };
+    busy.look(&idle, false);
+    assert_eq!(icon_state().window, on, "back-to-back requests keep one animation");
+    busy.look(&idle, true);
     let now = icon_state();
     assert_eq!((now.window, now.tray), (Showing::Own, Showing::Own), "the app's own icon again");
     assert_eq!(now.tooltip.as_deref(), Some("aipro — idle\nmid:8b · loaded"));

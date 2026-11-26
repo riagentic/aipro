@@ -1,5 +1,6 @@
-//! The panel (aio's `src/App.tsx`): a sidebar of tabs, one page each, and the
-//! busy icon. It shows metadata only, never a prompt or a response.
+//! The panel (aio's `src/App.tsx`): a sidebar of tabs, one page each (the busy
+//! icon follows the broker from `crate::busy`). It shows metadata only, never a
+//! prompt or a response.
 pub mod cells;
 pub mod fmt;
 pub mod live;
@@ -18,8 +19,7 @@ mod tasks;
 use std::time::Duration;
 
 use aio::ui::prelude::*;
-use aio_shell::desktop::{self, Icon};
-use aipro_pick::glow::{Glow, IconChange, glow_change, glow_of};
+use aio_shell::desktop;
 
 use cells::{broker, pool};
 use fmt::pct;
@@ -64,42 +64,6 @@ const TABS: [(&str, &str, &str, Badge); 9] = [
     ("/settings", "Settings", "settings", Badge::None),
 ];
 
-/// The busy icon's frames (assets/busy): a light running round the icon's edge.
-const BUSY: [&[u8]; 16] = [
-    include_bytes!("../../assets/busy/00.png"),
-    include_bytes!("../../assets/busy/01.png"),
-    include_bytes!("../../assets/busy/02.png"),
-    include_bytes!("../../assets/busy/03.png"),
-    include_bytes!("../../assets/busy/04.png"),
-    include_bytes!("../../assets/busy/05.png"),
-    include_bytes!("../../assets/busy/06.png"),
-    include_bytes!("../../assets/busy/07.png"),
-    include_bytes!("../../assets/busy/08.png"),
-    include_bytes!("../../assets/busy/09.png"),
-    include_bytes!("../../assets/busy/10.png"),
-    include_bytes!("../../assets/busy/11.png"),
-    include_bytes!("../../assets/busy/12.png"),
-    include_bytes!("../../assets/busy/13.png"),
-    include_bytes!("../../assets/busy/14.png"),
-    include_bytes!("../../assets/busy/15.png"),
-];
-
-/// Show an icon change: the frames on or off (`Some(vec![])`: the app's own
-/// icon), the tooltip.
-fn show(c: &IconChange) {
-    let frames: &[&[u8]] = if c.window.as_ref().is_some_and(|f| !f.is_empty()) { &BUSY } else { &[] };
-    for (which, asked) in [(Icon::Window, &c.window), (Icon::Tray, &c.tray)] {
-        if asked.is_some()
-            && let Err(e) = desktop::icon(which, frames, c.fps)
-        {
-            aio::warn!("busy icon: {e}");
-        }
-    }
-    if let Some(tip) = &c.tooltip {
-        desktop::tooltip(tip);
-    }
-}
-
 #[component]
 pub fn App() -> View {
     pool::use_live();
@@ -111,18 +75,6 @@ pub fn App() -> View {
         loop {
             aio::ui::clock::sleep(Duration::from_secs(1)).await;
             NOW.set(epoch_ms());
-        }
-    });
-    // The busy icon and the tray's tooltip follow what runs and what is in memory
-    // (aio's broker sent them with appIcon on each write; the window shows them, so
-    // the panel follows the same fields: one place, whichever cell changes them).
-    let (reqs, models) = (broker::part(|b| &b.reqs), pool::part(|p| &p.models));
-    let glow = signal(|| None::<Glow>);
-    effect(move || {
-        let next = reqs.with(|r| models.with(|m| glow_of(r, m)));
-        if let Some(c) = glow_change(glow.get_untracked().as_ref(), &next) {
-            show(&c);
-            glow.set(Some(next));
         }
     });
     let tab = memo(|| Tab::parse(&here().path));

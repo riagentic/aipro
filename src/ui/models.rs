@@ -132,11 +132,12 @@ fn Act(verb: &'static str, label: &'static str, id: String, #[props(default)] bu
             onclick: move |_| {
                 let id = call.clone();
                 _ = match verb {
+                    // The async ones answer later (an error shows on the pool): fire and forget.
                     "cancel" => act!(cancel_download(id)),
-                    "download" => act!(download(id)),
-                    "delete" => act!(remove(id)),
-                    "load" => act!(set_loaded(id, true)),
-                    _ => act!(set_loaded(id, false)),
+                    "download" => act!(download(id)).map(drop),
+                    "delete" => act!(remove(id)).map(drop),
+                    "load" => act!(set_loaded(id, true)).map(drop),
+                    _ => act!(set_loaded(id, false)).map(drop),
                 };
             },
             if busy { "…" } else { "{label}" }

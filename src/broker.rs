@@ -2,12 +2,41 @@
 //! cancel · release). Every request is one live record (queued → active →
 //! done | failed | cancelled, or refused) with progress. Monitoring keeps
 //! metadata only, never prompt or response content.
-use std::collections::BTreeMap;
+//!
+//! The pool's facts reach it as calls (`see_pool`, `see_hw`: cells never read
+//! each other); engines run in the awaited futures (`crate::runs`), and an
+//! app is never thrown at: every refusal or failure of the work is the
+//! contract's `{ ok: false, kind, reason }`, worded as aio's aipro words it.
+// Callers call `beatSession`, `dropApp`, `addLora`, `removeLora`: aio's names, kept on the wire.
+#![allow(non_snake_case)]
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
-use aipro_contract::{Lease, Req, Session};
-use aipro_sched::load::Load;
-use aipro_sched::priority::{NO_SHARE, Share};
+use aio::prelude::*;
+use aio::serde_json::{Value, from_value, json};
+use aipro_contract::{
+    CAPS, Cap, Capability, Chunk, DeclineKind, Declined, Done, Grant, Granted, Input, LEASE_TTL_MS, LIVE, Lease,
+    LoraFile, Mode, ModelInfo, Need, Opened, Output, Pipeline, Priority, Progress, Quality, Reply, Req, Request,
+    Response, Served, Session, SessionGrant, Status, TASKS, Task, TaskId, TokenCount, Transcript, V, Why, declined,
+    is_task, need_ok,
+};
+use aipro_pick::acquire::parse_spec;
+use aipro_pick::ctx::{ctx_of, defaults_for};
+use aipro_pick::events::{EvKind, mode_alert};
+use aipro_pick::listing::listing;
+use aipro_pick::models::{Model, vram_need};
+use aipro_pick::pick::{Ctx, Picked, max_tier, pick, rank, served};
+use aipro_pick::pipeline::{Stage, cant_fit, pinned_of, pipeline_needs, pipeline_ok, session_need_b, sessions_after};
+use aipro_pick::taskdef::{cap_label, def_of, task_def, task_id, task_io};
+use aipro_runners::hw::{Hw, NO_HW, Reserves, usable_of};
+use aipro_sched::load::{Load, add_busy, trim_load};
+use aipro_sched::plain::plain;
+use aipro_sched::priority::{NO_SHARE, Share, Waiting, charged, moved, paused_why, protected_models, start_gate};
 use aipro_sched::rank::{NO_POLICY, Policy};
+use aipro_sched::remote::{User, caller_may, is_remote};
+use aipro_sched::schedule::Facts;
+
+use crate::runs::{self, Batch, Held, Said, Spec};
 
 /// One day, ms: the longest a request may queue by default.
 pub const DAY_MS: u64 = 86_400_000;
@@ -24,7 +53,36 @@ pub struct AppStat {
     pub failed: u64,
 }
 
-#[aio::cell(persist, shared, custom_default, id = "broker", version = 8)]
+/// What the broker knows of the pool, as the pool last said it.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoolFacts {
+    /// The pool's last change (0: models not scanned yet).
+    pub at: u64,
+    pub models: Arc<Vec<Model>>,
+    pub hw: Hw,
+    pub reserves: Reserves,
+    pub preferred: BTreeMap<TaskId, String>,
+    pub loaded_at: BTreeMap<String, u64>,
+    /// Runtime id → its address.
+    pub endpoints: BTreeMap<String, String>,
+}
+
+impl Default for PoolFacts {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            models: Arc::default(),
+            hw: NO_HW,
+            reserves: Reserves::new(),
+            preferred: BTreeMap::new(),
+            loaded_at: BTreeMap::new(),
+            endpoints: BTreeMap::new(),
+        }
+    }
+}
+
+#[aio::cell(persist, shared, custom_default, id = "broker", version = 8, restore = restored, visible = broker_for)]
 #[serde(rename_all = "camelCase")]
 pub struct Broker {
     pub apps: BTreeMap<String, AppStat>,
@@ -47,6 +105,18 @@ pub struct Broker {
     pub share: Share,
     /// Model id → how long its load takes here (measured).
     pub load_ms: BTreeMap<String, u64>,
+    /// The pool's facts (`see_pool`, `see_hw`).
+    #[transient]
+    pub pool: PoolFacts,
+    /// Requests their caller cancelled: a queued one leaves at its next look.
+    #[transient]
+    pub cancelling: BTreeSet<String>,
+    /// Models the user was alerted about (hybrid or RAM), until they unload.
+    #[transient]
+    pub told: BTreeSet<String>,
+    /// The memory reason each model last waited for: logged once per episode.
+    #[transient]
+    pub waited: BTreeMap<String, String>,
 }
 
 /// Finished requests listed (the Requests tab): every change resends the
@@ -66,50 +136,1378 @@ impl Default for Broker {
             policy: NO_POLICY,
             share: NO_SHARE,
             load_ms: BTreeMap::new(),
+            pool: PoolFacts::default(),
+            cancelling: BTreeSet::new(),
+            told: BTreeSet::new(),
+            waited: BTreeMap::new(),
+        }
+    }
+}
+
+fn live(r: &Req) -> bool {
+    LIVE.contains(&r.status)
+}
+
+/// A request still live in the store died with the last process.
+fn restored(mut b: Broker) -> Broker {
+    for r in b.reqs.iter_mut().filter(|r| live(r)) {
+        r.status = Status::Failed;
+        r.note = "aipro restarted".into();
+        r.end = r.at;
+    }
+    b
+}
+
+/// What a caller sees: an app its own requests and leases; the door those of remote apps; the
+/// panel and unproven local callers everything (but the pool's facts); any other role nothing.
+pub fn broker_for(s: &Broker, who: &Caller) -> Broker {
+    let id = match &who.by {
+        By::User(u) => u.as_str(),
+        _ => "",
+    };
+    let mine = |app: &str| match who.role.as_deref() {
+        Some("app") => app == id,
+        _ => is_remote(app),
+    };
+    match who.role.as_deref() {
+        None => Broker { pool: PoolFacts::default(), ..s.clone() },
+        Some("app" | "door") => Broker {
+            reqs: s.reqs.iter().filter(|r| mine(&r.app)).cloned().collect(),
+            leases: s.leases.iter().filter(|l| mine(&l.app)).cloned().collect(),
+            sessions: s.sessions.iter().filter(|x| mine(&x.app)).cloned().collect(),
+            ..Broker::default()
+        },
+        Some(_) => Broker::default(),
+    }
+}
+
+fn user(c: &Caller) -> Option<User<'_>> {
+    match &c.by {
+        By::User(u) => Some(User { id: u, role: c.role.as_deref() }),
+        _ => c.role.as_deref().map(|r| User { id: "", role: Some(r) }),
+    }
+}
+
+/// `aipro_sched::remote::caller_may` for the methods whose first argument is the caller itself.
+fn may(c: &Caller, name: &str, who: &str) -> bool {
+    caller_may(user(c), name, &[Value::from(who)])
+}
+fn may_ask(_: &Broker, c: &Caller, who: String, _: Value, _: Value, _: Option<Value>) -> bool {
+    may(c, "ask", &who)
+}
+fn may_connect(_: &Broker, c: &Caller, who: String, _: Value, _: Option<Value>) -> bool {
+    may(c, "connect", &who)
+}
+fn may_open(_: &Broker, c: &Caller, who: String, _: Value, _: Option<Value>) -> bool {
+    may(c, "open", &who)
+}
+fn may_drop(_: &Broker, c: &Caller, who: String) -> bool {
+    may(c, "dropApp", &who)
+}
+
+/// An app id: 1–64 of [a-zA-Z0-9_.@-].
+fn app_ok(v: &str) -> aio::Result {
+    let ok = (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.@-".contains(&b));
+    ensure!(ok, "app id: 1–64 of [a-zA-Z0-9_.@-]");
+    Ok(())
+}
+
+/// A need as the caller sent it, checked as aio's aipro checks it.
+fn need_of(v: &Value) -> aio::Result<Need> {
+    need_ok(v)?;
+    from_value(v.clone()).map_err(|e| Rejected::new(format!("need: {e}")))
+}
+
+/// `interactive` (absent) or `background`; None: neither.
+fn priority_of(p: Option<&Value>) -> Option<Priority> {
+    match p.and_then(Value::as_str) {
+        None if p.is_none_or(Value::is_null) => Some(Priority::Interactive),
+        Some("interactive") => Some(Priority::Interactive),
+        Some("background") => Some(Priority::Background),
+        _ => None,
+    }
+}
+
+fn checked_priority(p: Option<&Value>) -> aio::Result<Priority> {
+    priority_of(p).ok_or_else(|| Rejected::new("interactive | background"))
+}
+
+fn failed(why: impl Into<String>) -> Declined {
+    declined(DeclineKind::Failed, why)
+}
+
+fn starting() -> Declined {
+    Declined {
+        retry_after_ms: Some(2_000),
+        ..declined(DeclineKind::Busy, "aipro is starting — models are being scanned")
+    }
+}
+
+/// The last capabilities answered, by what they depend on: apps poll them every few seconds.
+static CAPS_SAID: Mutex<Option<(CapsKey, Vec<Capability>)>> = Mutex::new(None);
+
+/// What capabilities depend on: the pool's last change, the user's defaults.
+type CapsKey = (u64, BTreeMap<TaskId, String>);
+
+/// What a need naming a Hugging Face model turned into: named by its model id once in the
+/// catalog; or, when this machine can't have it, the need without it (its task serves) and why.
+#[aio::data]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resolved {
+    pub need: Need,
+    pub why: Option<String>,
+}
+
+/// Add `hf:…` to the catalog when this machine can run and store it; the pool lists it on its
+/// next probe (every 2 s), so wait for the broker to see it.
+async fn resolve(who: String, need: Need, fit_b: u64) -> Resolved {
+    let spec = need.model.clone().unwrap_or_default();
+    match aipro_engines::acquire::acquire(&spec, &who, fit_b).await {
+        Ok(e) => {
+            let id = crate::pool::entry_id(&e);
+            let seen = || crate::links::broker().is_some_and(|b| b.state().pool.models.iter().any(|m| m.id == id));
+            for _ in 0..40 {
+                if seen() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+            Resolved { need: Need { model: Some(id), ..need }, why: None }
+        }
+        Err(err) => {
+            let why = Some(format!("{spec}: {err}"));
+            match need.strict == Some(true) || need.task.is_none() {
+                true => Resolved { need, why },
+                false => Resolved { need: Need { model: None, ..need }, why },
+            }
+        }
+    }
+}
+
+/// A request's progress fields, each set or as it was.
+#[aio::data]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Prog {
+    pub pct: Option<f64>,
+    pub phase: Option<String>,
+    pub note: Option<String>,
+    pub rate: Option<f64>,
+    pub avg: Option<f64>,
+    pub unit: Option<String>,
+}
+
+impl Prog {
+    fn of(p: &Progress) -> Self {
+        Prog {
+            pct: p.pct,
+            phase: p.phase.clone(),
+            note: p.note.clone(),
+            rate: p.rate,
+            avg: p.avg,
+            unit: p.unit.clone(),
+        }
+    }
+    /// `self` with `p`'s fields over it.
+    fn and(self, p: Prog) -> Self {
+        Prog {
+            pct: p.pct.or(self.pct),
+            phase: p.phase.or(self.phase),
+            note: p.note.or(self.note),
+            rate: p.rate.or(self.rate),
+            avg: p.avg.or(self.avg),
+            unit: p.unit.or(self.unit),
+        }
+    }
+    fn onto(self, r: &mut Req) {
+        r.pct = self.pct.unwrap_or(r.pct);
+        r.phase = self.phase.unwrap_or_else(|| r.phase.clone());
+        r.note = self.note.unwrap_or_else(|| r.note.clone());
+        r.rate = self.rate.unwrap_or(r.rate);
+        r.avg = self.avg.unwrap_or(r.avg);
+        r.unit = self.unit.unwrap_or_else(|| r.unit.clone());
+    }
+}
+
+/// One request being served, between its parts.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Serving {
+    pub id: String,
+    pub app: String,
+    pub model: String,
+    pub task: Task,
+    pub served: Served,
+    pub start: u64,
+    pub deadline: u64,
+    /// Its engine runs.
+    pub running: bool,
+    /// Progress goes into the row at most every 2 s; what came meanwhile is held.
+    pub shown_at: u64,
+    pub held: Option<Prog>,
+    /// When its model's load began (0: not loading): what the scheduler weighs swaps by.
+    pub load_at: u64,
+    /// The last phase its engine said.
+    pub phase: Option<String>,
+    /// Its caller streams it (unknown until the first piece).
+    pub streams: Option<bool>,
+    /// Its answer, once it ended.
+    pub done: Option<Response>,
+}
+
+impl Serving {
+    /// How often its run's news is taken in: a streaming caller's pieces a few times a second,
+    /// else the row's progress every 2 s.
+    fn window(&self) -> u64 {
+        if self.streams == Some(false) { 2_000 } else { 200 }
+    }
+}
+
+/// What the request does next.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Todo {
+    /// Wait in the queue (or until something frees).
+    Nap(u64),
+    /// Start its engine, then take its first news.
+    Run(Start),
+    /// Take its run's news: (request id, window).
+    Read(String, u64),
+}
+
+/// An engine run to start: the model by its id (its facts are the broker's), what it may not
+/// take, how often its news is taken in.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    pub id: String,
+    pub model: String,
+    pub endpoint: String,
+    pub task: Cap,
+    pub in_use: Vec<String>,
+    pub remote: bool,
+    pub window: u64,
+}
+
+/// What came back.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub enum Got {
+    Begin,
+    Woke,
+    News(Batch),
+}
+
+/// Do `todo` (its input held first, on the first one).
+async fn act(todo: Option<Todo>, held: Option<Held>) -> Got {
+    if let Some(h) = held {
+        runs::hold(h);
+    }
+    match todo {
+        None => Got::Woke,
+        Some(Todo::Nap(ms)) => {
+            runs::nap(ms).await;
+            Got::Woke
+        }
+        Some(Todo::Run(s)) => {
+            let model =
+                crate::links::broker().and_then(|b| b.state().pool.models.iter().find(|m| m.id == s.model).cloned());
+            let spec = model.map(|model| Spec {
+                model,
+                endpoint: s.endpoint,
+                task: s.task,
+                in_use: s.in_use,
+                remote: s.remote,
+            });
+            match spec
+                .ok_or_else(|| format!("{} is gone (its runtime stopped?)", s.model))
+                .and_then(|x| runs::start(&s.id, x))
+            {
+                Ok(()) => Got::News(runs::next(s.id, s.window).await),
+                Err(e) => Got::News(Batch { end: Some(Err(e)), ..Batch::default() }),
+            }
+        }
+        Some(Todo::Read(id, window)) => Got::News(runs::next(id, window).await),
+    }
+}
+
+/// A transcript its model could not translate (whisper turbo), put into English one segment at
+/// a time, as the caller's own requests on a `text.translate` lease.
+#[aio::data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct English {
+    pub lease: Lease,
+    pub said: Transcript,
+    pub out: Vec<aipro_contract::Segment>,
+}
+
+/// A job's pieces to its caller until its end: what a download or a LoRA fetch says.
+fn job_said(b: &Batch, cx: &Cx) -> aio::Result {
+    b.chunks.iter().try_for_each(|c| cx.part(c).map(drop))
+}
+
+/// `n` of `total` bytes as a download's progress piece.
+fn downloaded(n: u64, total: u64, note: String) -> Chunk {
+    Chunk::Progress(Progress {
+        phase: Some("download".into()),
+        pct: Some(if total > 0 { n as f64 / total as f64 } else { -1.0 }),
+        note: Some(note),
+        ..Progress::default()
+    })
+}
+
+/// An emitter that lets a piece through at most every 250 ms (a download says every packet).
+fn throttled(emit: runs::Emit, note: fn(u64, u64) -> String) -> impl Fn(u64, u64) + Send + Sync {
+    let last = Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    move |n, total| {
+        let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
+        if l.elapsed().as_millis() >= 250 || (total > 0 && n >= total) {
+            *l = std::time::Instant::now();
+            emit(downloaded(n, total, note(n, total)));
+        }
+    }
+}
+
+/// Start job `key` and take its first news.
+async fn first<F, Fut>(key: String, work: F) -> Batch
+where
+    F: FnOnce(runs::Emit) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
+{
+    runs::job(&key, work);
+    runs::next(key, 1_000).await
+}
+
+/// Fetch catalog model `model` and what it needs; false: already here.
+async fn fetch_model(model: String, emit: runs::Emit) -> Result<Value, String> {
+    use aipro_engines::{acquire, download, weights};
+    let mut all = acquire::entries().await;
+    all.extend(weights::checkpoint_entries().await);
+    let e =
+        all.iter().find(|x| crate::pool::entry_id(x) == model).ok_or(format!("{model} is not in aipro's catalog"))?;
+    let mut done = true;
+    for x in download::with_needs(e, &all) {
+        done &= download::is_complete(&x).await;
+    }
+    if done {
+        return Ok(json!(false));
+    }
+    let got = throttled(emit, |n, t| format!("{:.1} of {:.1} GB", n as f64 / 1e9, t as f64 / 1e9));
+    download::fetch_model(e, &all, &got).await?;
+    Ok(json!(true))
+}
+
+impl Broker {
+    fn ctx<'a>(&self, models: &'a [Model]) -> Ctx<'a> {
+        let p = &self.pool;
+        ctx_of(models, &p.hw, &p.reserves, &p.preferred, &self.reqs, self.max_parallel as usize)
+    }
+
+    /// What the scheduling rules know about the models.
+    fn facts(&self) -> Facts {
+        let m = &self.pool.models;
+        Facts {
+            loaded: m.iter().filter(|m| m.loaded).map(|m| m.id.clone()).collect(),
+            size_b: m.iter().map(|m| (m.id.clone(), m.size_b)).collect(),
+            load_ms: self.load_ms.clone(),
+            loaded_at: self.pool.loaded_at.clone(),
+        }
+    }
+
+    fn model(&self, id: &str) -> Option<&Model> {
+        self.pool.models.iter().find(|m| m.id == id)
+    }
+
+    /// The order with every known app in it: unordered ones (from before priorities, or
+    /// forgotten) go last, oldest first; then `also`.
+    fn full_order(&self, also: Option<&str>) -> Vec<String> {
+        let mut rest: Vec<&AppStat> = self.apps.values().filter(|a| !self.policy.order.contains(&a.id)).collect();
+        rest.sort_by_key(|a| a.first);
+        let mut out: Vec<String> = vec![];
+        let all = self.policy.order.iter().map(String::as_str).chain(rest.iter().map(|a| a.id.as_str())).chain(also);
+        for id in all {
+            if !out.iter().any(|x| x == id) {
+                out.push(id.into());
+            }
+        }
+        out
+    }
+
+    fn app(&mut self, id: &str, at: u64) -> &mut AppStat {
+        if !self.policy.order.iter().any(|x| x == id) {
+            self.policy.order = self.full_order(Some(id));
+        }
+        let a = self.apps.entry(id.into()).or_insert_with(|| AppStat {
+            id: id.into(),
+            first: at,
+            last: at,
+            ..AppStat::default()
+        });
+        a.last = at;
+        a
+    }
+
+    /// A request on the list; past [`KEEP`] the oldest finished ones go (their run time stays
+    /// on the load chart).
+    fn add(&mut self, r: Req, now: u64) {
+        self.reqs.push(r);
+        let over = self.reqs.len().saturating_sub(KEEP);
+        if over > 0 {
+            let gone: Vec<&Req> = self.reqs.iter().filter(|x| !live(x)).take(over).collect();
+            let load = gone.iter().fold(std::mem::take(&mut self.load.clone()), |l, x| add_busy(l, x, now));
+            let drop: BTreeSet<String> = gone.iter().map(|x| x.id.clone()).collect();
+            self.load = trim_load(load, now);
+            self.reqs.retain(|x| !drop.contains(&x.id));
+        }
+    }
+
+    /// A refusal is a request too: it shows in the list with its reason.
+    fn refuse(&mut self, cx: &Cx, who: &str, task: Option<Task>, model: &str, d: Declined, at: u64) -> Declined {
+        let r = Req {
+            id: cx.id().to_string(),
+            app: who.into(),
+            task,
+            model: model.into(),
+            status: Status::Refused,
+            pct: 0.0,
+            phase: d.kind.as_str().into(),
+            note: d.reason.clone(),
+            rate: 0.0,
+            avg: 0.0,
+            unit: String::new(),
+            at,
+            end: at,
+            boost: None,
+            ran: None,
+            priority: None,
+        };
+        self.add(r, at);
+        self.app(who, at).refused += 1;
+        d
+    }
+
+    /// A lease over a chosen model: what both `connect` and `open` hold.
+    fn leased(cx: &Cx, who: &str, need: Need, p: &Picked, priority: Priority, now: u64) -> Lease {
+        Lease {
+            id: cx.id().to_string(),
+            app: who.into(),
+            need,
+            task: p.task,
+            model: p.model.id.clone(),
+            served: served(p.model, p.task, p.why, &p.note),
+            priority,
+            at: now,
+            beat: now,
+        }
+    }
+
+    /// Pick for a need → a lease (not stored), or a recorded refusal. "Busy right now" is decided
+    /// when it runs, where the queue and the GPU referee can act on it.
+    fn grant(&mut self, cx: &Cx, who: &str, need: Need, priority: Priority) -> Grant {
+        let now = cx.now() as u64;
+        let model = need.model.clone().unwrap_or_default();
+        if self.pool.at == 0 {
+            return Reply::Declined(self.refuse(cx, who, need.task, &model, starting(), now));
+        }
+        let models = self.pool.models.clone();
+        let picked =
+            pick(&need, &self.ctx(&models).calm()).map(|p| Self::leased(cx, who, need.clone(), &p, priority, now));
+        match picked {
+            Err(d) => Reply::Declined(self.refuse(cx, who, need.task, &model, d, now)),
+            Ok(lease) => {
+                self.app(who, now);
+                Reply::Ok(Granted { lease })
+            }
+        }
+    }
+
+    /// `grant` after a named Hugging Face model resolved.
+    fn grant_after(&mut self, cx: &Cx, who: &str, need: Need, priority: Priority, r: Resolved) -> Grant {
+        if let (Some(why), Some(_)) = (&r.why, &r.need.model) {
+            let model = need.model.unwrap_or_default();
+            let d = declined(DeclineKind::Unsupported, why.clone());
+            return Reply::Declined(self.refuse(cx, who, need.task, &model, d, cx.now() as u64));
+        }
+        let mut g = self.grant(cx, who, r.need, priority);
+        if let (Reply::Ok(g), Some(why)) = (&mut g, r.why) {
+            g.lease.served.why = Why::Fallback;
+            g.lease.served.note = why;
+        }
+        g
+    }
+
+    /// The fit a Hugging Face need is checked against, when it names one.
+    fn hf_fit(&self, need: &Need) -> Option<u64> {
+        need.model.as_deref().and_then(parse_spec)?;
+        let models = self.pool.models.clone();
+        Some(self.ctx(&models).fit_b())
+    }
+
+    fn mine(&mut self, id: &str) -> Option<&mut Req> {
+        self.reqs.iter_mut().find(|r| r.id == id)
+    }
+
+    /// Progress onto a live request; never once it ended.
+    fn set(&mut self, id: &str, p: Prog) {
+        if let Some(r) = self.mine(id).filter(|r| live(r)) {
+            p.onto(r);
+        }
+    }
+
+    /// Begin serving `req` on lease `l`: checked, then queued. Err: its answer now.
+    fn begin(&mut self, cx: &Cx, l: &Lease, req: &Value) -> Result<(Serving, Held), Declined> {
+        let start = cx.now() as u64;
+        let v = req.get("v");
+        if v != Some(&json!(V)) {
+            let v = v.map_or("undefined".into(), |v| v.to_string());
+            return Err(failed(format!("envelope v{v} ≠ v{V}")));
+        }
+        let wait = req.get("wait").filter(|w| !w.is_null()).map(|w| w.as_f64().unwrap_or(0.0).max(0.0) as u64);
+        let mut req = req.clone();
+        if let Some(o) = req.as_object_mut() {
+            o.remove("wait");
+        }
+        let req: Request = match from_value(req) {
+            Ok(r) => r,
+            Err(e) => return Err(failed(format!("request: {e}"))),
+        };
+        let id = req.id.clone().unwrap_or_else(|| cx.id().to_string());
+        if self.reqs.iter().any(|r| r.id == id && live(r)) {
+            return Err(failed(format!("request {id} is already running")));
+        }
+        let (who, task, model) = (l.app.as_str(), l.task, l.model.as_str());
+        let Some(m) = self.model(model).filter(|m| m.ready) else {
+            let d = failed(format!("{model} is gone (its runtime stopped?)"));
+            return Err(self.refuse(cx, who, Some(task), model, d, start));
+        };
+        let served = served(m, task, l.served.why, &l.served.note);
+        if let Some(lacks) = def_of(task).input.and_then(|f| f(&req.input)) {
+            return Err(self.refuse(cx, who, Some(task), model, failed(lacks), start));
+        }
+        let limit = self.max_wait_ms;
+        let deadline = start + wait.map_or(limit, |w| w.min(limit));
+        let row = Req {
+            id: id.clone(),
+            app: who.into(),
+            task: Some(task),
+            model: model.into(),
+            status: Status::Queued,
+            pct: -1.0,
+            phase: "queue".into(),
+            note: String::new(),
+            rate: 0.0,
+            avg: 0.0,
+            unit: String::new(),
+            at: start,
+            end: 0,
+            boost: Some(0),
+            ran: None,
+            priority: Some(l.priority),
+        };
+        self.add(row, start);
+        if let Some(x) = self.leases.iter_mut().find(|x| x.id == l.id) {
+            x.beat = start;
+        }
+        let s = Serving {
+            id: id.clone(),
+            app: who.into(),
+            model: model.into(),
+            task,
+            served,
+            start,
+            deadline,
+            running: false,
+            shown_at: start,
+            held: None,
+            load_at: 0,
+            phase: None,
+            streams: None,
+            done: None,
+        };
+        Ok((s, Held { id, input: req.input, params: req.params.unwrap_or_default() }))
+    }
+
+    /// One part of serving: what came back is taken in, and what it does next is decided. None:
+    /// it ended (its answer in `s.done`). Started, it is never stopped for another (R1).
+    fn serve(&mut self, cx: &Cx, s: &mut Serving, got: Got) -> Option<Todo> {
+        let now = cx.now() as u64;
+        if let Got::News(b) = got {
+            for c in &b.chunks {
+                let went = cx.part(c).unwrap_or(false);
+                s.streams.get_or_insert(went);
+            }
+            for said in b.said {
+                self.progress(cx, s, said);
+            }
+            let id = s.id.clone();
+            match b.end {
+                None => return Some(Todo::Read(id, s.window())),
+                Some(Ok(v)) => {
+                    self.load_ended(s, now);
+                    self.waited.remove(&s.model);
+                    self.finish(s, Status::Done, "", now);
+                    let output: Output = from_value(v).unwrap_or(Output::Value { value: Value::Null });
+                    let done = Done { id, served: s.served.clone(), output, ms: now.saturating_sub(s.start) };
+                    return self.ended(cx, s, Reply::Ok(done));
+                }
+                Some(Err(msg)) => {
+                    s.running = false;
+                    let cancelled = self.cancelling.contains(&id);
+                    match msg.strip_prefix("busy: ").filter(|_| !cancelled) {
+                        // The referee found no room: "not now", back in the queue, or busy.
+                        Some(why) => {
+                            if self.waited.get(&s.model).is_none_or(|w| w != why) {
+                                self.waited.insert(s.model.clone(), why.into());
+                                let (m, w) = (s.model.clone(), why.to_string());
+                                cx.run(Effect::new("event", move |_: Handle<Broker>| async move {
+                                    aipro_engines::events::event(&m, EvKind::Waiting, &w);
+                                }));
+                            }
+                            return self.no_room(cx, s, why.to_string(), now);
+                        }
+                        None => {
+                            let why = if cancelled { "cancelled".into() } else { plain(&msg) };
+                            self.finish(s, if cancelled { Status::Cancelled } else { Status::Failed }, &why, now);
+                            return self.ended(cx, s, Reply::Declined(failed(why)));
+                        }
+                    }
+                }
+            }
+        }
+        let loaded = self.model(&s.model).is_some_and(|m| m.loaded);
+        let boost = self.reqs.iter().find(|r| r.id == s.id).and_then(|r| r.boost);
+        let me = Waiting { id: &s.id, app: &s.app, model: &s.model, at: s.start, boost };
+        let gate = paused_why(&self.policy, &s.app).or_else(|| {
+            let facts = self.facts();
+            start_gate(&self.policy, &self.share, me, &self.reqs, loaded, self.max_parallel as usize, now, &facts)
+        });
+        if let Some(why) = gate {
+            return self.no_room(cx, s, why, now);
+        }
+        let row = Prog { phase: Some("run".into()), note: Some(String::new()), ..Prog::default() };
+        self.set(&s.id, row);
+        if let Some(r) = self.mine(&s.id) {
+            r.status = Status::Active;
+            r.ran = Some(now);
+        }
+        let waiting: Vec<&str> =
+            self.reqs.iter().filter(|r| r.status == Status::Queued).map(|r| r.app.as_str()).collect();
+        self.share = charged(&self.share, &self.policy, &s.app, &waiting);
+        let me = Waiting { id: &s.id, app: &s.app, model: &s.model, at: s.start, boost: None };
+        let mut in_use = protected_models(me, &self.reqs, &self.leases, now, &self.facts());
+        // A pipeline's models are never the price of another load.
+        in_use.extend(pinned_of(&self.sessions, None));
+        let Some(model) = self.model(&s.model).cloned() else {
+            let why = format!("{} is gone (its runtime stopped?)", s.model);
+            self.finish(s, Status::Failed, &why, now);
+            return self.ended(cx, s, Reply::Declined(failed(why)));
+        };
+        s.running = true;
+        Some(Todo::Run(Start {
+            id: s.id.clone(),
+            endpoint: self.pool.endpoints.get(model.runtime.as_str()).cloned().unwrap_or_default(),
+            model: model.id,
+            task: def_of(s.task).cap,
+            in_use,
+            remote: is_remote(&s.app),
+            window: s.window(),
+        }))
+    }
+
+    /// No room now: wait in the queue while the deadline allows, else busy.
+    fn no_room(&mut self, cx: &Cx, s: &mut Serving, reason: String, now: u64) -> Option<Todo> {
+        if self.cancelling.contains(&s.id) {
+            self.finish(s, Status::Cancelled, "cancelled", now);
+            return self.ended(cx, s, Reply::Declined(failed("cancelled")));
+        }
+        if now >= s.deadline {
+            self.finish(s, Status::Refused, &reason, now);
+            let d =
+                Declined { retry_after_ms: Some(5_000), can_queue: Some(true), ..declined(DeclineKind::Busy, reason) };
+            return self.ended(cx, s, Reply::Declined(d));
+        }
+        let q = Prog {
+            phase: Some("queue".into()),
+            note: Some(reason.clone()),
+            pct: Some(-1.0),
+            rate: Some(0.0),
+            ..Prog::default()
+        };
+        self.set(&s.id, q);
+        if let Some(r) = self.mine(&s.id).filter(|r| live(r)) {
+            r.status = Status::Queued;
+        }
+        // A streaming caller sees why it waits (every round: also a keep-alive).
+        let piece = Chunk::Progress(Progress {
+            phase: Some("queue".into()),
+            note: Some(reason),
+            pct: Some(-1.0),
+            ..Progress::default()
+        });
+        let went = cx.part(&piece).unwrap_or(false);
+        s.streams.get_or_insert(went);
+        Some(Todo::Nap(2_000.min(s.deadline - now)))
+    }
+
+    /// It ended: its answer kept, its input and run let go, and the queue looks again.
+    fn ended(&mut self, cx: &Cx, s: &mut Serving, r: Response) -> Option<Todo> {
+        self.cancelling.remove(&s.id);
+        s.done = Some(r);
+        let id = s.id.clone();
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::forget(&id) }));
+        None
+    }
+
+    fn load_ended(&mut self, s: &mut Serving, at: u64) {
+        if s.load_at == 0 {
+            return;
+        }
+        let ms = at.saturating_sub(s.load_at);
+        let was = self.load_ms.get(&s.model).copied().unwrap_or(0);
+        self.load_ms.insert(s.model.clone(), if was > 0 { ((was + ms) as f64 / 2.0).round() as u64 } else { ms });
+        s.load_at = 0;
+    }
+
+    /// An engine's progress: its load timed, an alert for a model placed worse than it fits, and
+    /// the row written at most every 2 s.
+    fn progress(&mut self, cx: &Cx, s: &mut Serving, said: Said) {
+        let Said { at, p, fits_gpu } = said;
+        if mode_alert(p.mode, fits_gpu) && self.told.insert(s.model.clone()) {
+            let how = if p.mode == Some(Mode::Ram) { "RAM" } else { "Hybrid" };
+            let body = format!(
+                "{how} mode used for model {} — it fits the GPUs whole, but they were busy. Take a look.",
+                s.served.name
+            );
+            let tag = Some(format!("mode:{}", s.model));
+            _ = cx.tell(aio::tell::Tell::Notify { title: "aipro".into(), body, tag, silent: false, route: None });
+        }
+        let mut p = Prog::of(&p);
+        match p.phase.as_deref() {
+            Some("load") if p.note.as_deref() != Some("making room") => {
+                if s.load_at == 0 {
+                    s.load_at = at;
+                }
+            }
+            Some("load") | None => {}
+            Some(_) => self.load_ended(s, at),
+        }
+        // A new phase starts its own count: the load's 95% is not the run's.
+        if p.phase.is_some() && p.phase != s.phase && p.pct.is_none() {
+            p.pct = Some(-1.0);
+        }
+        if p.phase.is_some() {
+            s.phase = p.phase.clone();
+        }
+        let held = s.held.take().unwrap_or_default().and(p);
+        if at.saturating_sub(s.shown_at) >= 2_000 {
+            s.shown_at = at;
+            self.set(&s.id, held);
+        } else {
+            s.held = Some(held);
+        }
+    }
+
+    fn finish(&mut self, s: &mut Serving, status: Status, note: &str, now: u64) {
+        if let Some(h) = s.held.take() {
+            self.set(&s.id, h);
+        }
+        if let Some(r) = self.mine(&s.id) {
+            r.status = status;
+            r.note = note.into();
+            r.end = now;
+            if status == Status::Done {
+                r.pct = 1.0;
+            }
+            r.rate = 0.0;
+        }
+        let a = self.app(&s.app, now);
+        match status {
+            Status::Done => a.done += 1,
+            Status::Refused => a.refused += 1,
+            _ => a.failed += 1,
+        }
+    }
+
+    /// The transcript to put into English, its lease held; or None (and `r` the refusal when
+    /// no model can translate).
+    fn english(&mut self, cx: &Cx, who: &str, priority: Priority, r: &mut Response) -> Option<English> {
+        let Reply::Ok(Done { output: Output::Value { value }, .. }) = &*r else { return None };
+        if value.get("toEnglish") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        let said: Transcript = from_value(value.clone()).ok()?;
+        let need = Need { task: Some(Task::Id(TaskId::TextTranslate)), ..Need::default() };
+        match self.grant(cx, who, need, priority) {
+            Reply::Declined(d) => {
+                *r = Reply::Declined(d);
+                None
+            }
+            Reply::Ok(g) => {
+                self.leases.push(g.lease.clone());
+                Some(English { lease: g.lease, said, out: vec![] })
+            }
+        }
+    }
+
+    /// The next segment to translate, begun into `s` and `held`; false when none is left (then
+    /// `r` is the whole transcript in English) or one failed (then `r` is its failure).
+    fn segment(
+        &mut self,
+        cx: &Cx,
+        job: &mut Option<English>,
+        r: &mut Response,
+        s: &mut Serving,
+        held: &mut Option<Held>,
+    ) -> bool {
+        let Some(e) = job.as_mut() else { return false };
+        while let Some(seg) = e.said.segments.get(e.out.len()).cloned() {
+            if seg.text.trim().is_empty() {
+                e.out.push(seg);
+                continue;
+            }
+            let from = (!e.said.lang.is_empty()).then(|| e.said.lang.clone());
+            let req = json!({ "v": V, "input": Input { text: Some(seg.text), to: Some("English".into()), from, ..Input::default() } });
+            let lease = e.lease.clone();
+            match self.begin(cx, &lease, &req) {
+                Ok((s1, h1)) => {
+                    (*s, *held) = (s1, Some(h1));
+                    return true;
+                }
+                Err(no) => {
+                    *r = Reply::Declined(no);
+                    self.english_done(job);
+                    return false;
+                }
+            }
+        }
+        let text = e.out.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ").trim().to_string();
+        let value = json!(Transcript { text, lang: e.said.lang.clone(), segments: e.out.clone() });
+        if let Reply::Ok(d) = r {
+            d.output = Output::Value { value };
+        }
+        self.english_done(job);
+        false
+    }
+
+    /// A segment's translation, kept; a failure ends the job as `r`.
+    fn segment_done(&mut self, job: &mut Option<English>, s: &mut Serving, r: &mut Response) {
+        let Some(e) = job.as_mut() else { return };
+        match s.done.take() {
+            Some(Reply::Ok(Done { output: Output::Value { value }, .. })) => {
+                let mut seg = e.said.segments[e.out.len()].clone();
+                seg.text = value.as_str().map_or_else(|| value.to_string(), String::from).trim().to_string();
+                e.out.push(seg);
+            }
+            Some(Reply::Ok(_)) => {
+                let seg = e.said.segments[e.out.len()].clone();
+                e.out.push(seg);
+            }
+            Some(no) => {
+                *r = no;
+                self.english_done(job);
+            }
+            None => self.english_done(job),
+        }
+    }
+
+    fn english_done(&mut self, job: &mut Option<English>) {
+        if let Some(e) = job.take() {
+            self.leases.retain(|x| x.id != e.lease.id);
         }
     }
 }
 
 #[aio::methods]
-#[allow(unused_variables, reason = "stubs: the cell port fills them")]
 impl Broker {
-    // stubs: panel calls
-    /// Cancel a live request (a queued one is dropped); false: none such. Async in aio.
-    pub fn cancel(&mut self, id: String) -> aio::Result<bool> {
-        aio::reject!("not ported yet")
+    /// What this machine can serve — ask before showing an AI feature.
+    #[client]
+    pub fn capabilities(&mut self) -> aio::Result<Vec<Capability>> {
+        // The same answer until the models or the user's defaults change (the pool's `at`).
+        let key = (self.pool.at, self.pool.preferred.clone());
+        let mut said = CAPS_SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, list)) = said.as_ref()
+            && *k == key
+        {
+            return Ok(list.clone());
+        }
+        let models = self.pool.models.clone();
+        let ctx = self.ctx(&models);
+        let fit = ctx.fit_b() as f64;
+        // The older names too: apps written before the task ids look for them.
+        let tasks = TASKS.iter().map(|&t| Task::Id(t)).chain(CAPS.iter().map(|&c| Task::Cap(c)));
+        let list: Vec<Capability> = tasks
+            .map(|task| {
+                let all: Vec<&Model> =
+                    rank(task, &ctx, true).into_iter().filter(|m| m.paid || vram_need(m) <= fit).collect();
+                let local: Vec<&Model> = all.iter().copied().filter(|m| !m.paid).collect();
+                // paid only counts when nothing local can
+                let top = max_tier(if local.is_empty() { &all } else { &local }, task);
+                let (label, about, io) = match task {
+                    Task::Id(id) => (task_def(id).label.to_string(), task_def(id).out.to_string(), Some(task_io(id))),
+                    Task::Cap(c) => (cap_label(c).into(), format!("older name of {}", task_id(task).as_str()), None),
+                };
+                Capability {
+                    task,
+                    label,
+                    about,
+                    takes: io.map(|x| x.takes.into()),
+                    gives: io.map(|x| x.gives.into()),
+                    qualities: Quality::ALL.iter().copied().filter(|q| top.is_some_and(|t| *q <= t)).collect(),
+                    now: !all.is_empty(),
+                    paid_only: !all.is_empty() && all.iter().all(|m| m.paid),
+                    defaults: defaults_for(&ctx, task),
+                }
+            })
+            .collect();
+        *said = Some((key, list.clone()));
+        Ok(list)
+    }
+
+    /// The models this machine can run: defaults, on disk, to download.
+    #[client]
+    pub fn models(&mut self, task: Option<Value>) -> aio::Result<Vec<ModelInfo>> {
+        let task: Option<Task> = match task {
+            None | Some(Value::Null) => None,
+            Some(t) => {
+                let all: Vec<&str> = TASKS.iter().map(|t| t.as_str()).collect();
+                ensure!(t.as_str().is_some_and(is_task), "a task: {}", all.join(" | "));
+                from_value(t).ok()
+            }
+        };
+        let models = self.pool.models.clone();
+        Ok(listing(&self.ctx(&models), task))
+    }
+
+    /// Hold a model for many runs: a lease, beaten every 10 s.
+    #[client(allow = may_connect)]
+    #[mode(parallel)]
+    #[long]
+    pub async fn connect(&mut self, cx: &Cx, app: String, need: Value, priority: Option<Value>) -> aio::Result<Grant> {
+        app_ok(&app)?;
+        let asked: Need = need_of(&need)?;
+        let prio: Priority = checked_priority(priority.as_ref())?;
+        let found: Resolved = match self.hf_fit(&asked) {
+            None => Resolved { need: asked.clone(), why: None },
+            Some(fit) => {
+                let x: Resolved = resolve(app.clone(), asked.clone(), fit).await;
+                x
+            }
+        };
+        let g = self.grant_after(cx, &app, asked, prio, found);
+        if let Reply::Ok(g) = &g {
+            self.leases.push(g.lease.clone());
+        }
+        Ok(g)
+    }
+
+    /// Hold a pipeline: every stage's model at once, all or nothing, and pinned while the
+    /// session lives. This is what keeps a voice-to-voice loop from swapping its ear out to run
+    /// its mouth.
+    #[client(allow = may_open)]
+    pub fn open(
+        &mut self,
+        cx: &Cx,
+        app: String,
+        pipeline: Value,
+        priority: Option<Value>,
+    ) -> aio::Result<SessionGrant> {
+        app_ok(&app)?;
+        pipeline_ok(&pipeline)?;
+        let priority = checked_priority(priority.as_ref())?;
+        let now = cx.now() as u64;
+        let p: Pipeline = from_value(pipeline).map_err(|e| Rejected::new(format!("pipeline: {e}")))?;
+        let needs = match pipeline_needs(&p) {
+            Ok(n) => n,
+            Err(why) => return Ok(Reply::Declined(self.refuse(cx, &app, None, "", failed(why), now))),
+        };
+        if self.pool.at == 0 {
+            return Ok(Reply::Declined(self.refuse(cx, &app, None, "", starting(), now)));
+        }
+        let models = self.pool.models.clone();
+        let ctx = self.ctx(&models);
+        let calm = ctx.calm();
+        let mut stages: Vec<Stage> = vec![];
+        for need in needs {
+            match pick(&need, &calm) {
+                Ok(pick) => stages.push(Stage { need, pick }),
+                Err(d) => return Ok(Reply::Declined(self.refuse(cx, &app, None, "", d, now))),
+            }
+        }
+        // All of them together, or none: the reason names the whole set.
+        let roomiest = self.pool.hw.gpus.iter().map(|g| usable_of(g, &self.pool.reserves)).max().unwrap_or(0);
+        if let Some(why) = cant_fit(&stages, ctx.fit_b(), &[roomiest]) {
+            let d = declined(DeclineKind::Unsupported, why);
+            return Ok(Reply::Declined(self.refuse(cx, &app, None, "", d, now)));
+        }
+        let leases: Vec<Lease> =
+            stages.iter().map(|st| Self::leased(cx, &app, st.need.clone(), &st.pick, priority, now)).collect();
+        let session = Session {
+            id: cx.id().to_string(),
+            app: app.clone(),
+            preset: match p {
+                Pipeline::Preset { preset, .. } => Some(preset),
+                Pipeline::Needs { .. } => None,
+            },
+            leases,
+            at: now,
+            need_b: session_need_b(&stages).round() as u64,
+        };
+        self.app(&app, now);
+        self.leases.extend(session.leases.iter().cloned());
+        self.sessions.push(session.clone());
+        Ok(Reply::Ok(Opened { session }))
+    }
+
+    /// Beat every stage of a pipeline at once.
+    #[client]
+    #[allow(non_snake_case)]
+    pub fn beatSession(&mut self, cx: &Cx, id: String) -> aio::Result<bool> {
+        let Some(se) = self.sessions.iter().find(|x| x.id == id) else { return Ok(false) };
+        let ids: BTreeSet<String> = se.leases.iter().map(|l| l.id.clone()).collect();
+        let now = cx.now() as u64;
+        self.leases.iter_mut().filter(|l| ids.contains(&l.id)).for_each(|l| l.beat = now);
+        Ok(true)
+    }
+
+    /// Let a pipeline go: its leases go with it.
+    #[client]
+    pub fn close(&mut self, id: String) -> aio::Result<bool> {
+        let Some(se) = self.sessions.iter().find(|x| x.id == id) else { return Ok(false) };
+        let gone: BTreeSet<String> = se.leases.iter().map(|l| l.id.clone()).collect();
+        self.leases.retain(|l| !gone.contains(&l.id));
+        self.sessions.retain(|x| x.id != id);
+        Ok(true)
+    }
+
+    /// One call, whole job: connect → run → release. What a `peer("aipro")` caller uses;
+    /// `connect` + `run` keep a model warm across many calls.
+    #[client(allow = may_ask)]
+    #[mode(parallel)]
+    #[long]
+    pub async fn ask(
+        &mut self,
+        cx: &Cx,
+        app: String,
+        need: Value,
+        req: Value,
+        priority: Option<Value>,
+    ) -> aio::Result<Response> {
+        app_ok(&app)?;
+        let mut asked: Need = need_of(&need)?;
+        let Some(prio) = priority_of(priority.as_ref()) else {
+            return Ok(Reply::Declined(failed(r#"priority: "interactive" or "background""#)));
+        };
+        let prio: Priority = prio;
+        // The input narrows the model: a voice must speak the text's language; a picture to
+        // change needs a model that edits.
+        let input = req.get("input");
+        let truthy = |k: &str| input.and_then(|i| i.get(k)).and_then(Value::as_str).filter(|s| !s.is_empty());
+        if asked.lang.as_deref().is_none_or(str::is_empty)
+            && let Some(l) = truthy("lang")
+        {
+            asked.lang = Some(l.into());
+        }
+        if asked.task == Some(Task::Cap(Cap::Image)) && truthy("image").is_some() {
+            asked.edit = Some(true);
+        }
+        let found: Resolved = match self.hf_fit(&asked) {
+            None => Resolved { need: asked.clone(), why: None },
+            Some(fit) => {
+                let x: Resolved = resolve(app.clone(), asked.clone(), fit).await;
+                x
+            }
+        };
+        let lease = match self.grant_after(cx, &app, asked, prio, found) {
+            Reply::Ok(g) => g.lease,
+            Reply::Declined(d) => return Ok(Reply::Declined(d)),
+        };
+        self.leases.push(lease.clone());
+        let lease_id: String = lease.id.clone();
+        let (s0, h0) = match self.begin(cx, &lease, &req) {
+            Ok(x) => x,
+            Err(no) => {
+                self.leases.retain(|x| x.id != lease.id);
+                return Ok(Reply::Declined(no));
+            }
+        };
+        let mut s: Serving = s0;
+        let mut held: Option<Held> = Some(h0);
+        let mut got: Got = Got::Begin;
+        loop {
+            let todo: Option<Todo> = self.serve(cx, &mut s, got.clone());
+            if todo.is_none() {
+                break;
+            }
+            got = act(todo.clone(), held.take()).await;
+        }
+        self.leases.retain(|x| x.id != lease_id);
+        let mut r: Response = s.done.take().unwrap_or_else(|| Reply::Declined(failed("the request was lost")));
+        let mut job: Option<English> = self.english(cx, &app, prio, &mut r);
+        loop {
+            if !self.segment(cx, &mut job, &mut r, &mut s, &mut held) {
+                break;
+            }
+            let mut seg: Got = Got::Begin;
+            loop {
+                let todo: Option<Todo> = self.serve(cx, &mut s, seg.clone());
+                if todo.is_none() {
+                    break;
+                }
+                seg = act(todo.clone(), held.take()).await;
+            }
+            self.segment_done(&mut job, &mut s, &mut r);
+        }
+        Ok(r)
+    }
+
+    /// A caller app went away: its leases and pipelines go with it (no wait for the TTL).
+    #[client(allow = may_drop)]
+    #[allow(non_snake_case)]
+    pub fn dropApp(&mut self, app: String) -> aio::Result {
+        app_ok(&app)?;
+        self.leases.retain(|x| x.app != app);
+        self.sessions.retain(|x| x.app != app);
+        Ok(())
+    }
+
+    #[client]
+    pub fn beat(&mut self, cx: &Cx, lease_id: String) -> aio::Result<bool> {
+        let now = cx.now() as u64;
+        let l = self.leases.iter_mut().find(|x| x.id == lease_id);
+        Ok(l.map(|l| l.beat = now).is_some())
+    }
+
+    #[client]
+    pub fn release(&mut self, lease_id: String) {
+        self.leases.retain(|x| x.id != lease_id);
+        // A pipeline is the stages it still holds.
+        let ids: BTreeSet<String> = self.leases.iter().map(|l| l.id.clone()).collect();
+        self.sessions = sessions_after(&self.sessions, &ids);
+    }
+
+    /// Expire leases whose app stopped beating (crash, sleep, network).
+    #[every("5s")]
+    pub fn sweep(&mut self, cx: &Cx) {
+        let live_ids: Vec<String> = self.reqs.iter().filter(|r| live(r)).map(|r| r.id.clone()).collect();
+        let busy: BTreeSet<&str> = self.reqs.iter().filter(|r| live(r)).map(|r| r.model.as_str()).collect();
+        let loaded: BTreeSet<&str> = self.pool.models.iter().filter(|m| m.loaded).map(|m| m.id.as_str()).collect();
+        let told: BTreeSet<String> =
+            self.told.iter().filter(|id| busy.contains(id.as_str()) || loaded.contains(id.as_str())).cloned().collect();
+        self.told = told;
+        let now = cx.now() as u64;
+        if self.leases.iter().any(|x| now.saturating_sub(x.beat) > LEASE_TTL_MS) {
+            self.leases.retain(|x| now.saturating_sub(x.beat) <= LEASE_TTL_MS);
+        }
+        let ids: BTreeSet<String> = self.leases.iter().map(|l| l.id.clone()).collect();
+        self.sessions = sessions_after(&self.sessions, &ids);
+        // What a cut-off call left in memory goes with it.
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::keep_only(&live_ids) }));
+    }
+
+    #[client]
+    #[mode(parallel)]
+    #[long]
+    pub async fn run(&mut self, cx: &Cx, lease_id: String, req: Value) -> aio::Result<Response> {
+        let Some(lease) = self.leases.iter().find(|x| x.id == lease_id).cloned() else {
+            return Ok(Reply::Declined(failed("lease expired — connect again")));
+        };
+        let (s0, h0) = match self.begin(cx, &lease, &req) {
+            Ok(x) => x,
+            Err(no) => return Ok(Reply::Declined(no)),
+        };
+        let mut s: Serving = s0;
+        let mut held: Option<Held> = Some(h0);
+        let mut got: Got = Got::Begin;
+        loop {
+            let todo: Option<Todo> = self.serve(cx, &mut s, got.clone());
+            if todo.is_none() {
+                break;
+            }
+            got = act(todo.clone(), held.take()).await;
+        }
+        Ok(s.done.take().unwrap_or_else(|| Reply::Declined(failed("the request was lost"))))
+    }
+
+    /// Hold a running media request between sampler steps, or resume it (aio's `pause`, a name
+    /// aio-rs keeps for `Handle::pause`). false: nothing to hold.
+    #[client]
+    pub fn pause_request(&mut self, id: String, on: bool) -> aio::Result<bool> {
+        // media: the media engine's pause (weights stay loaded) once aipro_engines has one; until
+        // then no media request runs here, so there is nothing to hold.
+        let _ = (id, on);
+        Ok(false)
+    }
+
+    /// How much of a prompt a media model reads, by its own tokenizer.
+    #[client]
+    pub fn tokens(&mut self, model: String, prompt: String) -> aio::Result<TokenCount> {
+        ensure!(model.starts_with("media/"), "a media model id (media/…)");
+        let _ = prompt;
+        // media: the media engine's tokenizer once aipro_engines has one.
+        reject!("{model}: no media engine on this machine")
+    }
+
+    /// Fetch a model and what it needs ahead of first use; progress as stream pieces. false:
+    /// already here.
+    #[client]
+    #[mode(parallel)]
+    #[long]
+    pub async fn download(&mut self, cx: &Cx, model: String) -> aio::Result<bool> {
+        let key: String = format!("download:{}", cx.id());
+        let mut b: Batch = first(key.clone(), move |emit| fetch_model(model, emit)).await;
+        loop {
+            job_said(&b, cx)?;
+            if b.end.is_some() {
+                break;
+            }
+            b = runs::next(key.clone(), 1_000).await;
+        }
+        let k = key.clone();
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::forget(&k) }));
+        match b.end {
+            Some(Ok(v)) => Ok(v.as_bool().unwrap_or(false)),
+            Some(Err(e)) => reject!("{e}"),
+            None => Ok(false),
+        }
+    }
+
+    /// The LoRAs aipro holds.
+    #[client]
+    #[mode(parallel)]
+    pub async fn loras(&mut self) -> aio::Result<Vec<LoraFile>> {
+        let l: Vec<LoraFile> = aipro_engines::weights::loras().await;
+        Ok(l)
+    }
+
+    /// Fetch a LoRA by URL or owner/repo:file; progress as stream pieces.
+    #[client]
+    #[mode(parallel)]
+    #[long]
+    #[allow(non_snake_case)]
+    pub async fn addLora(&mut self, cx: &Cx, source: String) -> aio::Result<LoraFile> {
+        let key: String = format!("lora:{}", cx.id());
+        let mut b: Batch = first(key.clone(), move |emit| async move {
+            let got = throttled(emit, |n, _| format!("{:.0} MB", n as f64 / 1e6));
+            let f = aipro_engines::weights::add_lora(&source, &got).await?;
+            aio::serde_json::to_value(f).map_err(|e| e.to_string())
+        })
+        .await;
+        loop {
+            job_said(&b, cx)?;
+            if b.end.is_some() {
+                break;
+            }
+            b = runs::next(key.clone(), 1_000).await;
+        }
+        let k = key.clone();
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::forget(&k) }));
+        match b.end {
+            Some(Ok(v)) => from_value(v).map_err(|e| Rejected::new(e.to_string())),
+            Some(Err(e)) => reject!("{e}"),
+            None => reject!("the LoRA fetch was lost"),
+        }
+    }
+
+    #[client]
+    #[mode(parallel)]
+    #[allow(non_snake_case)]
+    pub async fn removeLora(&mut self, name: String) -> aio::Result<bool> {
+        let r: Result<bool, String> = async move { aipro_engines::weights::remove_lora(&name).await }.await;
+        r.map_err(Rejected::new)
+    }
+
+    /// Stop a running request: the engine stops computing, not just waiting. false: none such.
+    #[client]
+    pub fn cancel(&mut self, cx: &Cx, id: String) -> aio::Result<bool> {
+        if !self.reqs.iter().any(|x| x.id == id && live(x)) {
+            return Ok(false);
+        }
+        self.cancelling.insert(id.clone()); // a queued one leaves at its next look
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::cancel(&id) }));
+        Ok(true)
+    }
+
+    /// What the pool says of its models, defaults and runtimes.
+    pub fn see_pool(&mut self, facts: PoolFacts) {
+        self.pool = facts;
+    }
+
+    /// What the pool says of the hardware.
+    pub fn see_hw(&mut self, at: u64, hw: Hw, reserves: Reserves) {
+        self.pool.at = at;
+        self.pool.hw = hw;
+        self.pool.reserves = reserves;
     }
 
     /// Move an app up (-1) or down (+1) the user's order.
     pub fn move_app(&mut self, id: String, dir: isize) -> aio::Result {
-        aio::reject!("not ported yet")
+        app_ok(&id)?;
+        ensure!(dir == -1 || dir == 1, "-1 (up) or 1 (down)");
+        self.policy.order = moved(&self.full_order(None), &id, dir);
+        Ok(())
     }
 
     /// Pause / resume an app: paused, it gets no new work.
     pub fn pause_app(&mut self, id: String, on: bool) -> aio::Result {
-        aio::reject!("not ported yet")
+        app_ok(&id)?;
+        self.policy.paused.retain(|x| *x != id);
+        if on {
+            self.policy.paused.push(id);
+        }
+        Ok(())
     }
 
     /// Serve only this app (None: everyone again).
     pub fn solo_app(&mut self, id: Option<String>) -> aio::Result {
-        aio::reject!("not ported yet")
+        if let Some(id) = &id {
+            app_ok(id)?;
+        }
+        self.policy.solo = id;
+        Ok(())
     }
 
     /// Drop an app from the list (it comes back, last, when it calls again).
     pub fn forget_app(&mut self, id: String) -> aio::Result {
-        aio::reject!("not ported yet")
+        app_ok(&id)?;
+        self.apps.remove(&id);
+        self.policy.order.retain(|x| *x != id);
+        self.policy.paused.retain(|x| *x != id);
+        if self.policy.solo.as_deref() == Some(id.as_str()) {
+            self.policy.solo = None;
+        }
+        self.reqs.retain(|r| r.app != id || live(r)); // running ones finish
+        self.share.pass.remove(&id);
+        Ok(())
     }
 
+    pub fn set_max_parallel(&mut self, n: u32) -> aio::Result {
+        ensure!(n >= 1, "≥ 1");
+        self.max_parallel = n;
+        Ok(())
+    }
+
+    /// Longest a request may queue before it is dropped (at most a day).
     pub fn set_max_wait(&mut self, ms: u64) -> aio::Result {
-        aio::reject!("not ported yet")
+        ensure!((60_000..=DAY_MS).contains(&ms), "1 min … 1 day, in ms");
+        self.max_wait_ms = ms;
+        Ok(())
     }
 
     /// Move a queued request to the front (+1) or behind the others (-1).
     pub fn reorder(&mut self, id: String, dir: isize) -> aio::Result {
-        aio::reject!("not ported yet")
+        ensure!(dir == 1 || dir == -1, "1 (to the front) or -1 (to the back)");
+        let queued = |r: &Req| r.status == Status::Queued;
+        let boosts: Vec<i64> =
+            self.reqs.iter().filter(|x| queued(x) && x.id != id).map(|x| x.boost.unwrap_or(0)).collect();
+        let Some(r) = self.reqs.iter_mut().find(|x| x.id == id && queued(x)) else { reject!("no queued request {id}") };
+        r.boost = Some(match dir {
+            1 => boosts.iter().copied().max().unwrap_or(0).max(0) + 1,
+            _ => boosts.iter().copied().min().unwrap_or(0).min(0) - 1,
+        });
+        Ok(())
     }
 
     /// Drop every finished request from the list.
-    pub fn clear_done(&mut self) -> aio::Result {
-        aio::reject!("not ported yet")
+    pub fn clear_done(&mut self) {
+        self.reqs.retain(live);
     }
 }
