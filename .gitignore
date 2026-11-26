@@ -1,0 +1,12 @@
+/target
+/.data
+/dist
+# ax shot's pictures, named aipro-<time>.png where it runs
+/aipro-*.png
+
+# Secrets and release keys: never committed
+.env
+*.key
+*.p12
+*.jks
+*.keystore
