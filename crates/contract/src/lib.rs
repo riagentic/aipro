@@ -314,6 +314,8 @@ str_enum! { Preset { Voice = "voice", } }
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged, expecting = "a pipeline: { preset: \"voice\", lang?, quality? } or { needs: [...] }")]
 pub enum Pipeline {
+    /// Name the stages yourself, in order (wins over `preset` when both are given, as in TS).
+    Needs { needs: Vec<Need> },
     /// transcribe + chat + say (one need each); `lang` and `quality` apply to the stages that take them.
     Preset {
         preset: Preset,
@@ -322,8 +324,6 @@ pub enum Pipeline {
         #[serde(skip_serializing_if = "Option::is_none")]
         quality: Option<Quality>,
     },
-    /// Name the stages yourself, in order.
-    Needs { needs: Vec<Need> },
 }
 
 /// A live set of leases held together. Beat it (or each lease) every [`BEAT_MS`]; it lapses with its
@@ -692,7 +692,7 @@ pub struct ModelInfo {
     pub license: Option<String>,
     /// media: what it renders — sizes, steps, clip length …
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub spec: Option<ModelSpec>,
+    pub spec: Option<ModelFacts>,
     /// Never picked for a plain task: ask for it by id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by_name: Option<bool>,
@@ -908,4 +908,31 @@ pub fn need_ok(v: &Value) -> Result<(), String> {
         return Err("need.strict needs need.model".into());
     }
     Ok(())
+}
+
+/// Where a model sits among the others for its role, in one word — the judgement a note's "Fastest —"
+/// makes in prose, as a field a chooser can show without parsing English.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tier {
+    #[serde(rename = "Best Quality")]
+    BestQuality,
+    Balanced,
+    Fastest,
+}
+
+/// A media model's facts as listed to callers: its [`ModelSpec`] and the catalog's labels
+/// (download filters and ComfyUI file maps stay aipro's).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelFacts {
+    #[serde(flatten)]
+    pub spec: ModelSpec,
+    /// Why it can't run here, when the catalog knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsupported: Option<String>,
+    /// A checkpoint's base family.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_family: Option<CheckpointFamily>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<Tier>,
 }

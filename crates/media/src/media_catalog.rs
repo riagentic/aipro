@@ -20,15 +20,7 @@ use serde::{Deserialize, Serialize};
 /// Alternate serialisations of weights we already download as safetensors.
 pub const SKIP_EXT: &[&str] = &[".bin", ".pth", ".ckpt", ".msgpack", ".onnx", ".gguf", ".h5"];
 
-/// Where a model sits among the others for its role, in one word — the judgement a note's "Fastest —"
-/// makes in prose, as a field a chooser can show without parsing English.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tier {
-    #[serde(rename = "Best Quality")]
-    BestQuality,
-    Balanced,
-    Fastest,
-}
+pub use aipro_contract::Tier;
 
 /// A [`ModelSpec`] plus what aipro downloads of it and how it is labelled.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

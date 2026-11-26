@@ -212,11 +212,12 @@ fn capability_and_models() {
         r#"[{"task":"video.talk","label":"Talking head","about":"face + voice → video","takes":"{ image, audio }","gives":"files: video","qualities":["normal","best"],"now":true,"paidOnly":false,"defaults":{"normal":"media/a","best":"media/b"}},{"task":"text","label":"text","about":"","qualities":[],"now":false,"paidOnly":true,"defaults":{}}]"#,
     );
     assert_eq!(c[0].defaults[&Quality::Best], "media/b");
-    let spec = r#"{"id":"ltx-2","kind":"i2v","name":"LTX-2","repo":"Lightricks/LTX-2","revision":"0123abc","pipeline":"LTX2Pipeline","backend":"comfy","params":"19B","precision":"bf16","singleFileName":"ltx-2-19b.safetensors","license":"LTX-2 Community License","sizeBytes":57700000000,"vramGB":29,"streams":true,"multiGpu":true,"audioDriven":true,"audioGuidance":3,"audioScale":1,"companions":["gemma-3"],"role":"talk","uncensored":true,"maxPixels":921600,"minPixels":409600,"sizeMultiple":32,"steps":40,"guidance":4.5,"secPerMpStep":0.35,"fps":24,"frameMultiple":8,"maxFrames":241,"note":"talks"}"#;
+    let spec = r#"{"id":"ltx-2","kind":"i2v","name":"LTX-2","repo":"Lightricks/LTX-2","revision":"0123abc","pipeline":"LTX2Pipeline","backend":"comfy","params":"19B","precision":"bf16","singleFileName":"ltx-2-19b.safetensors","license":"LTX-2 Community License","sizeBytes":57700000000,"vramGB":29,"streams":true,"multiGpu":true,"audioDriven":true,"audioGuidance":3,"audioScale":1,"companions":["gemma-3"],"role":"talk","uncensored":true,"maxPixels":921600,"minPixels":409600,"sizeMultiple":32,"steps":40,"guidance":4.5,"secPerMpStep":0.35,"fps":24,"frameMultiple":8,"maxFrames":241,"note":"talks","baseFamily":"sdxl","tier":"Fastest"}"#;
     let m = rt::<ModelInfo>(&format!(
         r#"{{"id":"ltx-2","name":"LTX-2","engine":"media","tasks":["video.animate","video.talk"],"tiers":{{"video.animate":"best","video.talk":"normal"}},"defaultFor":["video.talk"],"state":"on disk","sizeB":57700000000,"needB":29000000000,"params":"19B","quant":"bf16","langs":["en"],"edits":false,"license":"non-commercial","spec":{spec},"byName":true}}"#
     ));
-    assert_eq!(m.spec.unwrap().vram_gb, 29.0);
+    let f = m.spec.unwrap();
+    assert_eq!((f.spec.vram_gb, f.tier), (29.0, Some(aipro_contract::Tier::Fastest)));
     rt::<ModelInfo>(
         r#"{"id":"ollama/qwen3:1.7b","name":"Qwen3 1.7B","engine":"ollama","tasks":["text.chat"],"tiers":{},"defaultFor":[],"state":"download","sizeB":0,"needB":0,"params":"","quant":""}"#,
     );
@@ -268,4 +269,12 @@ fn peer_types_is_the_published_source() {
     for s in TASKS.iter().map(|t| t.as_str()).chain(CAPS.iter().map(|c| c.as_str())) {
         assert!(PEER_TYPES.contains(&format!("\"{s}\"")), "{s}");
     }
+}
+#[test]
+fn both_keys_read_as_needs() {
+    let p: aipro_contract::Pipeline =
+        serde_json::from_str(r#"{"preset":"voice","needs":[{"task":"text.chat"}]}"#).unwrap();
+    assert!(matches!(p, aipro_contract::Pipeline::Needs { .. }));
+    let q: aipro_contract::Pipeline = serde_json::from_str(r#"{"preset":"voice"}"#).unwrap();
+    assert!(matches!(q, aipro_contract::Pipeline::Preset { .. }));
 }
