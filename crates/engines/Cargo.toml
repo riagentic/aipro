@@ -17,6 +17,7 @@ regex.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
 reqwest.workspace = true
 libc.workspace = true
+include_dir.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }
