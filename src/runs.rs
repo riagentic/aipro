@@ -1,8 +1,8 @@
-//! Requests in flight, beside the broker's state: what each was asked (its input enters the log
-//! once, with the call), its engine run, what it says while it runs, and the queue's wake-up. The
-//! broker's awaited futures use these; its methods never do.
+//! Requests in flight, beside the broker's state: what each was asked, its engine run, what it
+//! says while it runs, and the queue's wake-up. The broker's awaited futures use these; its methods
+//! never do. A run's pieces go straight to its caller ([`aio::Parts`]) and to in-process listeners
+//! (the OpenAI address); only its progress comes back to the broker, for the panel's row.
 use std::collections::{BTreeMap, HashMap};
-use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -41,28 +41,30 @@ pub struct Said {
     pub fits_gpu: Option<bool>,
 }
 
-/// What a run said since the last batch: its caller's pieces and its progress, in order, and its
+/// What a run said since the last batch (its progress steps that changed something), and its
 /// end once it came (`Err`: why it failed, "cancelled" when it was stopped).
 #[aio::data]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Batch {
-    pub chunks: Vec<Chunk>,
     pub said: Vec<Said>,
     pub end: Option<Result<Value, String>>,
 }
 
 enum Ev {
-    Chunk(Chunk),
     Said(Said),
     End(Result<Value, String>),
 }
+
+/// The panel's row of a request takes its progress at most this often.
+pub const ROW_MS: u64 = 2_000;
 
 #[derive(Default)]
 struct Run {
     held: Option<Held>,
     rx: Option<mpsc::UnboundedReceiver<Ev>>,
     task: Option<tokio::task::AbortHandle>,
-    last: Option<Instant>,
+    /// When its last batch went back, and the progress step it ended on.
+    last: Option<(Instant, aipro_contract::Progress)>,
     /// In-process listeners (the OpenAI address): every piece, as it comes.
     subs: Vec<mpsc::UnboundedSender<Chunk>>,
 }
@@ -106,91 +108,80 @@ pub async fn nap(ms: u64) {
 
 pub type Emit = Arc<dyn Fn(Chunk) + Send + Sync>;
 
-/// Run `work` as request (or job) `id`: what it emits and says is read with [`next`].
-fn spawn<F>(id: &str, work: impl FnOnce(Emit, Arc<dyn Fn(Said) + Send + Sync>) -> F)
-where
-    F: Future<Output = Result<Value, String>> + Send + 'static,
-{
-    let (tx, rx) = mpsc::unbounded_channel();
-    let mut all = runs();
-    let run = all.entry(id.into()).or_default();
-    let subs = run.subs.clone();
-    let (said, piece) = (tx.clone(), tx.clone());
-    let emit: Emit = Arc::new(move |c: Chunk| {
+/// A run's pieces, as they come: to its caller, then to whoever listens in-process.
+pub fn emit_to(caller: aio::Parts, subs: Vec<mpsc::UnboundedSender<Chunk>>) -> Emit {
+    Arc::new(move |c: Chunk| {
         subs.iter().for_each(|s| _ = s.send(c.clone()));
-        _ = piece.send(Ev::Chunk(c));
-    });
-    let work = work(emit, Arc::new(move |s| _ = said.send(Ev::Said(s))));
-    let task = tokio::spawn(async move { _ = tx.send(Ev::End(work.await)) });
-    run.task = Some(task.abort_handle());
-    run.rx = Some(rx);
+        caller.send(c);
+    })
 }
 
-/// Start request `id`'s engine run on its held input.
-pub fn start(id: &str, spec: Spec) -> Result<(), String> {
-    let held = runs().get(id).and_then(|r| r.held.clone()).ok_or("the request was lost (aipro restarted?)")?;
-    spawn(id, move |emit, say| {
+/// Start request `id`'s engine run on its held input: its pieces to `caller`, its progress and
+/// end read with [`next`].
+pub fn start(id: &str, spec: Spec, caller: aio::Parts) -> Result<(), String> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let mut all = runs();
+    let run = all.get_mut(id).filter(|r| r.held.is_some()).ok_or("the request was lost (aipro restarted?)")?;
+    let held = run.held.clone().expect("held");
+    let emit = emit_to(caller, run.subs.clone());
+    let say = tx.clone();
+    let work = {
         let ctx = RunCtx {
             model: spec.model,
             endpoint: spec.endpoint,
             task: spec.task,
             input: held.input,
             params: held.params,
-            progress: Arc::new(move |p: Progress| say(Said { at: now_ms(), p: p.p, fits_gpu: p.fits_gpu })),
+            progress: Arc::new(move |p: Progress| {
+                _ = say.send(Ev::Said(Said { at: now_ms(), p: p.p, fits_gpu: p.fits_gpu }))
+            }),
             chunk: emit,
             in_use: spec.in_use,
             remote: spec.remote,
         };
         async move {
-            let out = crate::world::run(ctx).await?;
-            aio::serde_json::to_value(out).map_err(|e| e.to_string())
+            let out =
+                crate::world::run(ctx).await.and_then(|o| aio::serde_json::to_value(o).map_err(|e| e.to_string()));
+            _ = tx.send(Ev::End(out));
         }
-    });
+    };
+    run.task = Some(tokio::spawn(work).abort_handle());
+    run.rx = Some(rx);
     Ok(())
 }
 
-/// Start job `id` (a download): its pieces are read with [`next`], its end is its value.
-pub fn job<F>(id: &str, work: impl FnOnce(Emit) -> F)
-where
-    F: Future<Output = Result<Value, String>> + Send + 'static,
-{
-    spawn(id, |emit, _| work(emit));
-}
-
-/// What request `id`'s run said since the last batch: at once for the first piece, then at most
-/// one batch per `window_ms`, so a fast stream commits a few times a second, not per token.
-pub async fn next(id: String, window_ms: u64) -> Batch {
-    let (rx, last) = match runs().get_mut(&id) {
-        Some(r) => (r.rx.take(), r.last),
+/// What request `id`'s run said that changes its row, for the panel: at once the first time,
+/// then at most every [`ROW_MS`]; at once its end. A step that changes nothing is not news.
+pub async fn next(id: String) -> Batch {
+    let (rx, mut last) = match runs().get_mut(&id) {
+        Some(r) => (r.rx.take(), r.last.clone()),
         None => (None, None),
     };
     let Some(mut rx) = rx else { return Batch { end: Some(Err("the request was lost".into())), ..Batch::default() } };
+    let due = last.as_ref().map_or_else(Instant::now, |(at, _)| *at + Duration::from_millis(ROW_MS));
     let mut b = Batch::default();
-    let take = |ev: Option<Ev>, b: &mut Batch| match ev {
-        Some(Ev::Chunk(c)) => b.chunks.push(c),
-        Some(Ev::Said(s)) => b.said.push(s),
-        Some(Ev::End(r)) => b.end = Some(r),
-        // the run was dropped: stopped by a cancel
-        None => b.end = Some(Err("cancelled".into())),
-    };
-    take(rx.recv().await, &mut b);
-    let until = last.map(|l| l + Duration::from_millis(window_ms));
     while b.end.is_none() {
-        match until {
-            Some(u) if u > Instant::now() => match tokio::time::timeout_at(u, rx.recv()).await {
-                Ok(ev) => take(ev, &mut b),
+        let ev = match b.said.is_empty() {
+            true => rx.recv().await,
+            false => match tokio::time::timeout_at(due, rx.recv()).await {
+                Ok(ev) => ev,
                 Err(_) => break,
             },
-            _ => match rx.try_recv() {
-                Ok(ev) => take(Some(ev), &mut b),
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => take(None, &mut b),
-            },
+        };
+        match ev {
+            Some(Ev::Said(s)) if last.as_ref().is_none_or(|(_, p)| *p != s.p) => {
+                last = Some((Instant::now(), s.p.clone()));
+                b.said.push(s);
+            }
+            Some(Ev::Said(_)) => {}
+            Some(Ev::End(r)) => b.end = Some(r),
+            // the run was dropped: stopped by a cancel
+            None => b.end = Some(Err("cancelled".into())),
         }
     }
     if let Some(r) = runs().get_mut(&id) {
-        r.rx = (b.end.is_none()).then_some(rx);
-        r.last = Some(Instant::now());
+        r.rx = b.end.is_none().then_some(rx);
+        r.last = last.map(|(_, p)| (Instant::now(), p));
     }
     b
 }

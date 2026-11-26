@@ -14,7 +14,7 @@ async function run() {
   const p = await peer("aipro", { ackTimeoutMs: 10_000 });
   // The pool lists the stand-in engine's model on its first probe.
   for (const end = Date.now() + 30_000; ; await new Promise((r) => setTimeout(r, 200))) {
-    const ms: { id: string }[] = await p.call("broker", "models", null);
+    const ms: { id: string }[] = await p.call("broker", "models"); // its task left out
     if (ms.some((m) => m.id === MODEL)) break;
     if (Date.now() > end) throw new Error("the stand-in's model never showed");
   }
@@ -27,11 +27,18 @@ async function run() {
     v: 1,
     id: "e1",
     input: { text: "one two three" },
-  }, null);
-  const chunks: unknown[] = [];
-  for await (const c of s) chunks.push(c);
+  });
+  const t0 = Date.now();
+  let first = -1;
+  const chunks: { type: string }[] = [];
+  for await (const c of s) {
+    if (first < 0 && c.type === "delta") first = Date.now() - t0;
+    chunks.push(c);
+  }
   const r = await s.result;
-  say("ask", { chunks, ok: r.ok, output: r.output, model: r.served?.model });
+  const end = Date.now() - t0;
+  say("ask", { chunks, ok: r.ok, output: r.output, model: r.served?.model, first, end });
+  say("pause", await p.call("broker", "pause", "e1", true));
 
   const g = await p.call("broker", "connect", appId, { model: MODEL }, "interactive");
   say("connect", { ok: g.ok, model: g.lease?.served?.model });

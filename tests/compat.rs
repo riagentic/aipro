@@ -49,9 +49,10 @@ impl Engine for Echo {
         Box::pin(async move {
             (ctx.progress)(Progress::new("generate", None, None));
             let text = ctx.input.text.clone().unwrap_or_default();
+            // A word every 300 ms: the first reaches the caller long before the last.
             for w in text.split_whitespace() {
                 (ctx.chunk)(Chunk::Delta { text: format!("{w} ") });
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
             Ok(Output::Value { value: json!(text.to_uppercase()) })
         })
@@ -125,6 +126,12 @@ fn aio_apps_call_aipro_unchanged() {
     assert!(chunks.iter().any(|c| c["type"] == "progress" && c["phase"] == "generate"), "{ask}");
     assert_eq!((&ask["ok"], &ask["model"]), (&json!(true), &json!("music/echo")), "{ask}");
     assert_eq!(ask["output"], json!({ "kind": "value", "value": "ONE TWO THREE" }));
+    let (first, end) = (ask["first"].as_i64().unwrap(), ask["end"].as_i64().unwrap());
+    assert!(
+        first >= 0 && end - first >= 500,
+        "the first word came {first} ms in, the answer at {end} ms: as it was said"
+    );
+    assert_eq!(step("pause"), false, "`pause` by aio's name: nothing to hold on a finished text request");
     assert_eq!(step("connect"), json!({ "ok": true, "model": "music/echo" }));
     assert_eq!(step("run"), json!({ "ok": true, "output": { "kind": "value", "value": "HI" } }));
     step("release");
@@ -132,21 +139,13 @@ fn aio_apps_call_aipro_unchanged() {
     assert!(other.as_str().is_some_and(|s| s != "admitted"), "an app asks as itself only: {other}");
     let panel = step("panel");
     assert!(panel.as_str().is_some_and(|s| s != "admitted"), "the panel's methods are the panel's: {panel}");
-    // What it may call, as aio's aipro listed it (wire-name: `pause` once aio-rs lets a method take it).
-    let mut client: Vec<String> = aipro_sched::remote::CLIENT
-        .iter()
-        .map(|m| if *m == "pause" { "pause_request".into() } else { m.to_string() })
-        .collect();
+    // What it may call, as aio's aipro listed it.
+    let mut client: Vec<&str> = aipro_sched::remote::CLIENT.to_vec();
     client.sort();
     assert_eq!(step("describe"), json!(client));
-    // aio-rs gap: a trailing optional argument left out (aio's documented `ask(who, need, req)`,
-    // `models()`) is refused as "bad arguments" until aio-rs takes a missing one as null.
-    let short = step("short form");
-    let short = short.as_str().unwrap_or_default();
-    assert!(short == "served" || short.contains("bad arguments"), "{short}");
-    if short != "served" {
-        eprintln!("aio-rs gap: a call that leaves a trailing optional argument out is refused: {short}");
-    }
+    // aio's documented short forms leave a trailing optional argument out: `models()`,
+    // `ask(who, need, req)`.
+    assert_eq!(step("short form"), "served");
     assert_eq!(step("held"), true);
     step("closed");
     // The app went: its lease ends with its link (dropApp), long before its 30 s TTL.

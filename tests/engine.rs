@@ -104,9 +104,19 @@ async fn run(ctx: RunCtx) -> Result<Output, String> {
         }),
         Cap::Translate => json!(format!("EN {}", text.trim())),
         _ => {
-            for w in text.split_whitespace() {
+            // `params.gap`: ms between words; `params.rate`: a progress step with each word, as an
+            // engine saying its token rate does.
+            let gap = ctx.params.get("gap").and_then(Value::as_u64).unwrap_or(10);
+            let rate = ctx.params.get("rate").is_some_and(|v| v == true);
+            let words: Vec<&str> = text.split_whitespace().collect();
+            for (i, w) in words.iter().enumerate() {
                 (ctx.chunk)(Chunk::Delta { text: format!("{w} ") });
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                if rate {
+                    let mut p = Progress::new("generate", Some((i + 1) as f64 / words.len() as f64), None);
+                    p.p.rate = Some(i as f64);
+                    (ctx.progress)(p);
+                }
+                tokio::time::sleep(Duration::from_millis(gap)).await;
             }
             json!(text.to_uppercase())
         }
@@ -328,5 +338,40 @@ async fn the_event_log_keeps_no_prompt_and_no_answer() {
     let content = |m: &str| m.starts_with("ask") || m.starts_with("run") || m.starts_with("tokens");
     for e in events.iter().filter(|e| content(&e.method)) {
         assert!(e.args.get("$redacted").is_some(), "{}: {}", e.method, e.args);
+    }
+}
+
+/// The broker's events for one streamed ask of `n` words over about `ms` (each word a progress
+/// step when `rate`), its Requests list full (`full`: 100 kept) or not: how many, and their
+/// stored bytes (method, arguments, inputs).
+async fn logged(n: usize, ms: u64, rate: bool, full: bool) -> (usize, usize) {
+    let w = world(vec![model("a", &[Cap::Text], true)]);
+    for _ in 0..if full { 100 } else { 0 } {
+        let no = w.broker.connect("app-a".into(), json!({ "task": "video" }), None).unwrap().await.unwrap();
+        assert!(matches!(no, Reply::Declined(_)));
+    }
+    let text = vec!["word"; n].join(" ");
+    let req = json!({ "v": 1, "id": "n", "input": { "text": text }, "params": { "gap": ms / n as u64, "rate": rate, "ms": 0 } });
+    out(ask(&w, "app-a", "music/a", req).await.unwrap());
+    let events = w.broker.store(|s| s.events()).unwrap();
+    let mine: Vec<_> = events.iter().filter(|e| e.method.starts_with("ask")).collect();
+    let bytes = mine
+        .iter()
+        .map(|e| e.method.len() + e.args.to_string().len() + aio::serde_json::to_string(&e.inputs).unwrap().len())
+        .sum();
+    (mine.len(), bytes)
+}
+
+#[tokio::test]
+async fn a_streamed_ask_commits_its_row_at_most_every_2_s() {
+    for (n, ms, rate, full) in
+        [(200, 1_000, false, false), (200, 1_000, true, false), (600, 5_000, true, false), (600, 5_000, true, true)]
+    {
+        let (events, bytes) = logged(n, ms, rate, full).await;
+        eprintln!(
+            "ask of {n} words over {ms} ms (progress each word: {rate}, 100 requests kept: {full}): {events} events, {bytes} bytes"
+        );
+        // Its call; its run's start; each 2 s of progress that changed; its end.
+        assert!(events <= 3 + (ms / 2_000) as usize + 1, "{events} events");
     }
 }

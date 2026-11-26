@@ -307,17 +307,6 @@ impl Prog {
             unit: p.unit.clone(),
         }
     }
-    /// `self` with `p`'s fields over it.
-    fn and(self, p: Prog) -> Self {
-        Prog {
-            pct: p.pct.or(self.pct),
-            phase: p.phase.or(self.phase),
-            note: p.note.or(self.note),
-            rate: p.rate.or(self.rate),
-            avg: p.avg.or(self.avg),
-            unit: p.unit.or(self.unit),
-        }
-    }
     fn onto(self, r: &mut Req) {
         r.pct = self.pct.unwrap_or(r.pct);
         r.phase = self.phase.unwrap_or_else(|| r.phase.clone());
@@ -341,25 +330,12 @@ pub struct Serving {
     pub deadline: u64,
     /// Its engine runs.
     pub running: bool,
-    /// Progress goes into the row at most every 2 s; what came meanwhile is held.
-    pub shown_at: u64,
-    pub held: Option<Prog>,
     /// When its model's load began (0: not loading): what the scheduler weighs swaps by.
     pub load_at: u64,
     /// The last phase its engine said.
     pub phase: Option<String>,
-    /// Its caller streams it (unknown until the first piece).
-    pub streams: Option<bool>,
     /// Its answer, once it ended.
     pub done: Option<Response>,
-}
-
-impl Serving {
-    /// How often its run's news is taken in: a streaming caller's pieces a few times a second,
-    /// else the row's progress every 2 s.
-    fn window(&self) -> u64 {
-        if self.streams == Some(false) { 2_000 } else { 200 }
-    }
 }
 
 /// What the request does next.
@@ -370,12 +346,12 @@ pub enum Todo {
     Nap(u64),
     /// Start its engine, then take its first news.
     Run(Start),
-    /// Take its run's news: (request id, window).
-    Read(String, u64),
+    /// Take its run's news (its request id).
+    Read(String),
 }
 
 /// An engine run to start: the model by its id (its facts are the broker's), what it may not
-/// take, how often its news is taken in.
+/// take.
 #[aio::data]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Start {
@@ -385,7 +361,6 @@ pub struct Start {
     pub task: Cap,
     pub in_use: Vec<String>,
     pub remote: bool,
-    pub window: u64,
 }
 
 /// What came back.
@@ -397,8 +372,8 @@ pub enum Got {
     News(Batch),
 }
 
-/// Do `todo` (its input held first, on the first one).
-async fn act(todo: Option<Todo>, held: Option<Held>) -> Got {
+/// Do `todo` (its input held first, on the first one); a run's pieces go to `caller` as they come.
+async fn act(todo: Option<Todo>, held: Option<Held>, caller: aio::Parts) -> Got {
     if let Some(h) = held {
         runs::hold(h);
     }
@@ -420,13 +395,13 @@ async fn act(todo: Option<Todo>, held: Option<Held>) -> Got {
             });
             match spec
                 .ok_or_else(|| format!("{} is gone (its runtime stopped?)", s.model))
-                .and_then(|x| runs::start(&s.id, x))
+                .and_then(|x| runs::start(&s.id, x, caller))
             {
-                Ok(()) => Got::News(runs::next(s.id, s.window).await),
+                Ok(()) => Got::News(runs::next(s.id).await),
                 Err(e) => Got::News(Batch { end: Some(Err(e)), ..Batch::default() }),
             }
         }
-        Some(Todo::Read(id, window)) => Got::News(runs::next(id, window).await),
+        Some(Todo::Read(id)) => Got::News(runs::next(id).await),
     }
 }
 
@@ -440,11 +415,6 @@ pub struct English {
     pub out: Vec<aipro_contract::Segment>,
 }
 
-/// A job's pieces to its caller until its end: what a download or a LoRA fetch says.
-fn job_said(b: &Batch, cx: &Cx) -> aio::Result {
-    b.chunks.iter().try_for_each(|c| cx.part(c).map(drop))
-}
-
 /// `n` of `total` bytes as a download's progress piece.
 fn downloaded(n: u64, total: u64, note: String) -> Chunk {
     Chunk::Progress(Progress {
@@ -455,30 +425,20 @@ fn downloaded(n: u64, total: u64, note: String) -> Chunk {
     })
 }
 
-/// An emitter that lets a piece through at most every 250 ms (a download says every packet).
-fn throttled(emit: runs::Emit, note: fn(u64, u64) -> String) -> impl Fn(u64, u64) + Send + Sync {
+/// A download's progress to its caller at most every 250 ms (a download says every packet).
+fn throttled(caller: aio::Parts, note: fn(u64, u64) -> String) -> impl Fn(u64, u64) + Send + Sync {
     let last = Mutex::new(std::time::Instant::now() - std::time::Duration::from_secs(1));
     move |n, total| {
         let mut l = last.lock().unwrap_or_else(|e| e.into_inner());
         if l.elapsed().as_millis() >= 250 || (total > 0 && n >= total) {
             *l = std::time::Instant::now();
-            emit(downloaded(n, total, note(n, total)));
+            caller.send(downloaded(n, total, note(n, total)));
         }
     }
 }
 
-/// Start job `key` and take its first news.
-async fn first<F, Fut>(key: String, work: F) -> Batch
-where
-    F: FnOnce(runs::Emit) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
-{
-    runs::job(&key, work);
-    runs::next(key, 1_000).await
-}
-
 /// Fetch catalog model `model` and what it needs; false: already here.
-async fn fetch_model(model: String, emit: runs::Emit) -> Result<Value, String> {
+async fn fetch_model(model: String, caller: aio::Parts) -> Result<bool, String> {
     use aipro_engines::{acquire, download, weights};
     let mut all = acquire::entries().await;
     all.extend(weights::checkpoint_entries().await);
@@ -489,11 +449,11 @@ async fn fetch_model(model: String, emit: runs::Emit) -> Result<Value, String> {
         done &= download::is_complete(&x).await;
     }
     if done {
-        return Ok(json!(false));
+        return Ok(false);
     }
-    let got = throttled(emit, |n, t| format!("{:.1} of {:.1} GB", n as f64 / 1e9, t as f64 / 1e9));
+    let got = throttled(caller, |n, t| format!("{:.1} of {:.1} GB", n as f64 / 1e9, t as f64 / 1e9));
     download::fetch_model(e, &all, &got).await?;
-    Ok(json!(true))
+    Ok(true)
 }
 
 impl Broker {
@@ -716,11 +676,8 @@ impl Broker {
             start,
             deadline,
             running: false,
-            shown_at: start,
-            held: None,
             load_at: 0,
             phase: None,
-            streams: None,
             done: None,
         };
         Ok((s, Held { id, input: req.input, params: req.params.unwrap_or_default() }))
@@ -731,16 +688,12 @@ impl Broker {
     fn serve(&mut self, cx: &Cx, s: &mut Serving, got: Got) -> Option<Todo> {
         let now = cx.now() as u64;
         if let Got::News(b) = got {
-            for c in &b.chunks {
-                let went = cx.part(c).unwrap_or(false);
-                s.streams.get_or_insert(went);
-            }
             for said in b.said {
                 self.progress(cx, s, said);
             }
             let id = s.id.clone();
             match b.end {
-                None => return Some(Todo::Read(id, s.window())),
+                None => return Some(Todo::Read(id)),
                 Some(Ok(v)) => {
                     self.load_ended(s, now);
                     self.waited.remove(&s.model);
@@ -809,7 +762,6 @@ impl Broker {
             task: def_of(s.task).cap,
             in_use,
             remote: is_remote(&s.app),
-            window: s.window(),
         }))
     }
 
@@ -843,8 +795,7 @@ impl Broker {
             pct: Some(-1.0),
             ..Progress::default()
         });
-        let went = cx.part(&piece).unwrap_or(false);
-        s.streams.get_or_insert(went);
+        _ = cx.part(&piece);
         Some(Todo::Nap(2_000.min(s.deadline - now)))
     }
 
@@ -868,7 +819,7 @@ impl Broker {
     }
 
     /// An engine's progress: its load timed, an alert for a model placed worse than it fits, and
-    /// the row written at most every 2 s.
+    /// the row (it comes at most every 2 s: `runs::next`).
     fn progress(&mut self, cx: &Cx, s: &mut Serving, said: Said) {
         let Said { at, p, fits_gpu } = said;
         if mode_alert(p.mode, fits_gpu) && self.told.insert(s.model.clone()) {
@@ -897,19 +848,10 @@ impl Broker {
         if p.phase.is_some() {
             s.phase = p.phase.clone();
         }
-        let held = s.held.take().unwrap_or_default().and(p);
-        if at.saturating_sub(s.shown_at) >= 2_000 {
-            s.shown_at = at;
-            self.set(&s.id, held);
-        } else {
-            s.held = Some(held);
-        }
+        self.set(&s.id, p);
     }
 
     fn finish(&mut self, s: &mut Serving, status: Status, note: &str, now: u64) {
-        if let Some(h) = s.held.take() {
-            self.set(&s.id, h);
-        }
         if let Some(r) = self.mine(&s.id) {
             r.status = status;
             r.note = note.into();
@@ -1241,7 +1183,7 @@ impl Broker {
             if todo.is_none() {
                 break;
             }
-            got = act(todo.clone(), held.take()).await;
+            got = act(todo.clone(), held.take(), cx.parts()).await;
         }
         self.leases.retain(|x| x.id != lease_id);
         let mut r: Response = s.done.take().unwrap_or_else(|| Reply::Declined(failed("the request was lost")));
@@ -1256,7 +1198,7 @@ impl Broker {
                 if todo.is_none() {
                     break;
                 }
-                seg = act(todo.clone(), held.take()).await;
+                seg = act(todo.clone(), held.take(), cx.parts()).await;
             }
             self.segment_done(&mut job, &mut s, &mut r);
         }
@@ -1328,15 +1270,16 @@ impl Broker {
             if todo.is_none() {
                 break;
             }
-            got = act(todo.clone(), held.take()).await;
+            got = act(todo.clone(), held.take(), cx.parts()).await;
         }
         Ok(s.done.take().unwrap_or_else(|| Reply::Declined(failed("the request was lost"))))
     }
 
     /// Hold a running media request between sampler steps (its weights stay loaded), or resume
-    /// it. false: no live media request `id`, or nothing held. (aio's `pause`: a name aio-rs
-    /// keeps for `Handle::pause`.)
+    /// it. false: no live media request `id`, or nothing held. `pause` on the wire, as aio's;
+    /// `pause_request` in Rust, where `Handle::pause` has the name.
     #[client]
+    #[name = "pause"]
     pub async fn pause_request(&mut self, id: String, on: bool) -> aio::Result<bool> {
         if !self.reqs.iter().any(|r| live_media(r, &id)) {
             return Ok(false);
@@ -1368,22 +1311,8 @@ impl Broker {
     #[mode(parallel)]
     #[long]
     pub async fn download(&mut self, cx: &Cx, model: String) -> aio::Result<bool> {
-        let key: String = format!("download:{}", cx.id());
-        let mut b: Batch = first(key.clone(), move |emit| fetch_model(model, emit)).await;
-        loop {
-            job_said(&b, cx)?;
-            if b.end.is_some() {
-                break;
-            }
-            b = runs::next(key.clone(), 1_000).await;
-        }
-        let k = key.clone();
-        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::forget(&k) }));
-        match b.end {
-            Some(Ok(v)) => Ok(v.as_bool().unwrap_or(false)),
-            Some(Err(e)) => reject!("{e}"),
-            None => Ok(false),
-        }
+        let got: Result<bool, String> = fetch_model(model, cx.parts()).await;
+        got.map_err(Rejected::new)
     }
 
     /// The LoRAs aipro holds.
@@ -1400,27 +1329,13 @@ impl Broker {
     #[long]
     #[allow(non_snake_case)]
     pub async fn addLora(&mut self, cx: &Cx, source: String) -> aio::Result<LoraFile> {
-        let key: String = format!("lora:{}", cx.id());
-        let mut b: Batch = first(key.clone(), move |emit| async move {
-            let got = throttled(emit, |n, _| format!("{:.0} MB", n as f64 / 1e6));
-            let f = aipro_engines::weights::add_lora(&source, &got).await?;
-            aio::serde_json::to_value(f).map_err(|e| e.to_string())
-        })
+        let tx = cx.parts();
+        let got: Result<LoraFile, String> = async move {
+            let got = throttled(tx, |n, _| format!("{:.0} MB", n as f64 / 1e6));
+            aipro_engines::weights::add_lora(&source, &got).await
+        }
         .await;
-        loop {
-            job_said(&b, cx)?;
-            if b.end.is_some() {
-                break;
-            }
-            b = runs::next(key.clone(), 1_000).await;
-        }
-        let k = key.clone();
-        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::forget(&k) }));
-        match b.end {
-            Some(Ok(v)) => from_value(v).map_err(|e| Rejected::new(e.to_string())),
-            Some(Err(e)) => reject!("{e}"),
-            None => reject!("the LoRA fetch was lost"),
-        }
+        got.map_err(Rejected::new)
     }
 
     #[client]

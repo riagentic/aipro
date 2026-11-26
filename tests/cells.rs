@@ -662,10 +662,9 @@ fn described(who: &Caller) -> std::collections::BTreeSet<String> {
     <Broker as aio::Cell>::METHODS.iter().filter(ok).map(|m| m.to_string()).collect()
 }
 
-/// aio's `CLIENT`, as this build names it. wire-name: `pause` once aio-rs lets a method take it.
+/// aio's `CLIENT`.
 fn client() -> std::collections::BTreeSet<String> {
-    let name = |m: &&str| if *m == "pause" { "pause_request".into() } else { m.to_string() };
-    aipro_sched::remote::CLIENT.iter().map(name).collect()
+    aipro_sched::remote::CLIENT.iter().map(|m| m.to_string()).collect()
 }
 
 #[test]
