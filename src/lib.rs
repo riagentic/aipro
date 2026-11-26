@@ -65,16 +65,6 @@ mod controls {
     }
 }
 
-/// The app in a browser (`ax dev --web`, `ax build --web`): the same
-/// window, its cell kept in the browser's storage under the app's id.
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen(start)]
-pub fn web() {
-    let id = option_env!("AIORT_APP_ID").unwrap_or(env!("CARGO_PKG_NAME"));
-    _ = SOURCE.set(aio::Source::Local(aio::Handle::saved(id)));
-    aio::web::launch(App);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

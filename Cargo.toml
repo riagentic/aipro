@@ -28,16 +28,17 @@ publish.workspace = true
 # aio-rs from a checkout beside the app (co-developing it): a clone builds
 # only with that checkout beside it. `ax pin <version>` moves it to a release.
 [dependencies]
-aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["kit"] }
+aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["kit", "compat", "server"] }
+aipro-contract = { path = "crates/contract" }
+aipro-runners = { path = "crates/runners" }
+aipro-media = { path = "crates/media" }
+aipro-sched = { path = "crates/sched" }
+aipro-io = { path = "crates/io" }
 
 # `aio::testing` for the tests alone: the app's own builds leave it out.
 [dev-dependencies]
 aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["testing"] }
 
-# The browser build (`ax dev --web`, `ax build --web`): aio in the page.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["web"] }
-wasm-bindgen = "0.2"
 
 [profile.release]
 lto = true
