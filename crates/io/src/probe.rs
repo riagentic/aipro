@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use aipro_runners::hw::{Gpu, GpuProc, Hw};
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::proc::{cmdline, parse_pid_file};
@@ -223,12 +223,12 @@ pub async fn hardware(run: &Path, ollama_blobs: &HashMap<String, String>) -> Pro
 }
 
 /// A runtime aipro can find on this machine.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Runtime {
-    pub id: &'static str,
-    pub name: &'static str,
+    pub id: String,
+    pub name: String,
     /// Base URL, no trailing slash.
-    pub endpoint: &'static str,
+    pub endpoint: String,
     pub up: bool,
     pub error: Option<String>,
 }
@@ -299,9 +299,9 @@ pub async fn scan() -> Scan {
         .iter()
         .zip(up)
         .map(|(&(id, name, endpoint), up)| Runtime {
-            id,
-            name,
-            endpoint,
+            id: id.into(),
+            name: name.into(),
+            endpoint: endpoint.into(),
             up,
             error: (!up).then(|| format!("not reachable on {endpoint}")),
         })
