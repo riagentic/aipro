@@ -10,6 +10,11 @@ static TRAY: [Item; 4] =
     [Item::go("Overview", "/"), Item::go("Requests", "/requests"), Item::go("Tasks", "/tasks"), Item::SEPARATOR];
 
 fn main() -> std::io::Result<()> {
+    // Everything a client app needs, before anything starts (no window, no runtime, no lock).
+    if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
+        print!("{}", include_str!("../../docs/client.md"));
+        return Ok(());
+    }
     // The door to other machines, started by aipro (app::door): its own app, no window.
     if std::env::args().any(|a| a == "--door") {
         return app::door::serve(aio::app_version!());
