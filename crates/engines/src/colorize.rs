@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use aipro_contract::{Cap, File, Output, Quality};
 use aipro_io::paths::{self, out_file};
 use aipro_io::proc::{GRACE, Proc, Spawn, clean, failure_from_log};
-use aipro_media::colorize::{ColorizeStage, bad_colorize, colorize_step, probe_secs};
+use aipro_media::colorize::{ColorizeStage, ColorizeStep, bad_colorize, colorize_step, probe_secs};
 use aipro_pick::models::{Colorizes, Model, RuntimeId, vram_need};
 use aipro_runners::hw::GB;
 use aipro_sched::engine::{EngineInfo, EngineState};
@@ -218,6 +218,32 @@ struct Said {
     tail: Vec<String>,
 }
 
+impl Said {
+    /// One CLI line → its step, to report. stdout and stderr are read apart, so a line from an
+    /// earlier stage may come late (after "Done!"): the stage never goes back. For the same
+    /// reason the clip's length is its first probe line, whatever stage stderr reached.
+    fn hear(&mut self, line: &str) -> Option<ColorizeStep> {
+        if self.secs == 0.0 {
+            self.secs = probe_secs(line).filter(|x| x.is_finite()).unwrap_or(0.0);
+        }
+        match colorize_step(line) {
+            Some(step) => {
+                self.stage = self.stage.max(step.stage);
+                Some(step)
+            }
+            None => {
+                if !line.trim().is_empty() {
+                    self.tail.push(clean(line));
+                    if self.tail.len() > 30 {
+                        self.tail.remove(0);
+                    }
+                }
+                None
+            }
+        }
+    }
+}
+
 async fn video_run(ctx: &RunCtx) -> Result<Output, String> {
     let r = root();
     let deno = on_path("deno").await.ok_or(NO_DENO)?;
@@ -238,22 +264,8 @@ async fn video_run(ctx: &RunCtx) -> Result<Output, String> {
     let proc = Proc::new(format!("colorize-video-{n}"), paths::run(), None);
     let (s, progress) = (said.clone(), ctx.progress.clone());
     proc.on_line(move |line, _| {
-        let mut s = lock(&s);
-        if s.secs == 0.0 && s.stage == ColorizeStage::Probe {
-            s.secs = probe_secs(line).filter(|x| x.is_finite()).unwrap_or(0.0);
-        }
-        match colorize_step(line) {
-            Some(step) => {
-                s.stage = step.stage;
-                progress(Progress::new("run", Some(step.pct), Some(step.note)));
-            }
-            None if !line.trim().is_empty() => {
-                s.tail.push(clean(line));
-                if s.tail.len() > 30 {
-                    s.tail.remove(0);
-                }
-            }
-            None => {}
+        if let Some(step) = lock(&s).hear(line) {
+            progress(Progress::new("run", Some(step.pct), Some(step.note)));
         }
     });
     // A failed or cancelled run leaves no frames, no half video, no process.
@@ -402,6 +414,23 @@ impl Engine for Colorize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_earlier_stage_never_undoes_done() {
+        let mut s = Said { stage: ColorizeStage::Probe, secs: 0.0, tail: vec![] };
+        // stderr's first stage, read before stdout's probe line
+        assert!(s.hear("Extracting frames...").is_some());
+        assert!(s.hear("Probing video...").is_some(), "still reported");
+        assert_eq!(s.stage, ColorizeStage::Extract);
+        assert_eq!(s.hear("  640x480 @ 25.00fps, 4.0s, ~100 frames"), None);
+        assert_eq!(s.secs, 4.0);
+        assert!(s.hear("Assembling output...").is_some());
+        assert_eq!(s.hear("Done!").map(|x| x.pct), Some(1.0));
+        // stderr's last bar, read after stdout's "Done!"
+        assert!(s.hear("Stabilize [=====] 100% | 100/100").is_some());
+        assert_eq!(s.stage, ColorizeStage::Done);
+        assert!(!s.tail.iter().any(|l| l.contains("Stabilize")), "a stage line is no failure reason");
+    }
 
     #[test]
     fn video_cli_args() {
