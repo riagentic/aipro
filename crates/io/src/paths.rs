@@ -10,7 +10,7 @@ use serde::Serialize;
 
 static HOME: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("AIPRO_HOME") {
     Some(h) => h.into(),
-    None => PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join(".aipro"),
+    None => std::env::home_dir().unwrap_or_else(|| ".".into()).join(".aipro"),
 });
 
 /// `$AIPRO_HOME`, else `~/.aipro`.

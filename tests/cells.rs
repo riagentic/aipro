@@ -653,3 +653,99 @@ fn ask_answers_a_responses_wire_shape() {
     let v = aio::serde_json::to_value(&r).unwrap();
     assert_eq!((v["v"].clone(), v["ok"].clone(), v["kind"].clone()), (json!(1), json!(false), json!("unsupported")));
 }
+
+/// What `describe()` lists for `who`: the methods its rules let in with no arguments (aio-rs's
+/// `methods_for`, as aio's `callerMay(user, name)` with none).
+fn described(who: &Caller) -> std::collections::BTreeSet<String> {
+    let b = Broker::default();
+    let ok = |m: &&&str| aio::Cell::allow(&b, who, m, &Value::Null).is_ok();
+    <Broker as aio::Cell>::METHODS.iter().filter(ok).map(|m| m.to_string()).collect()
+}
+
+/// aio's `CLIENT`, as this build names it. wire-name: `pause` once aio-rs lets a method take it.
+fn client() -> std::collections::BTreeSet<String> {
+    let name = |m: &&str| if *m == "pause" { "pause_request".into() } else { m.to_string() };
+    aipro_sched::remote::CLIENT.iter().map(name).collect()
+}
+
+#[test]
+fn describe_lists_what_aios_listed_per_role() {
+    let door = Caller { by: By::User("aipro-remote".into()), role: Some("door".into()) };
+    assert_eq!(described(&app("app-a")), client(), "an app: the client methods, `ask`/`connect`/`open` among them");
+    let mut door_set = client();
+    door_set.insert("dropApp".into());
+    assert_eq!(described(&door), door_set, "the door: those, and ending a remote app's leases");
+    // aio's panel (no role) was let into every method; aio-rs's panel calls its cells in-process,
+    // so a caller with no role gets the client methods over the wire.
+    assert_eq!(described(&Caller::default()), client());
+}
+
+#[test]
+fn as_itself_is_checked_in_the_method_and_refused_as_access_denied() {
+    let mut w = seeded();
+    let a = w.t.as_client(&w.broker, app("app-a"));
+    for e in [
+        end(&mut w.t, a.ask("app-b".into(), need("text"), text("x"), None)).unwrap_err(),
+        end(&mut w.t, a.connect("app-b".into(), need("text"), interactive())).unwrap_err(),
+        a.open("app-b".into(), json!({ "preset": "voice" }), None).unwrap_err(),
+    ] {
+        assert_eq!(e.code, Some(aio::Code::AccessDenied), "{e}");
+        assert!(e.why.ends_with("is refused by caller_may"), "{e}");
+    }
+    let door = Caller { by: By::User("aipro-remote".into()), role: Some("door".into()) };
+    let e = w.t.as_client(&w.broker, door).dropApp("isay".into()).unwrap_err();
+    assert_eq!(
+        (e.code, e.why.as_str()),
+        (Some(aio::Code::AccessDenied), "access denied: `dropApp` is refused by caller_may")
+    );
+    assert_eq!(a.dropApp("app-a".into()).unwrap_err().code, Some(aio::Code::AccessDenied), "the door's alone");
+    assert!(w.broker.state().reqs.is_empty(), "refused before anything was recorded");
+}
+
+#[test]
+fn a_restart_ends_leases_turns_and_cancels() {
+    let _x = aio::testing::exclusive();
+    let mut t = TestCells::new();
+    let mut b = Broker { leases: vec![held("app-a")], ..Broker::default() };
+    b.share.pass.insert("app-a".into(), 3);
+    (b.cancelling, b.told) = ([String::from("q")].into(), [String::from("m")].into());
+    b.waited.insert("m".into(), "busy".into());
+    let saved = t.saved::<Broker>(8, aio::serde_json::to_value(b).unwrap()).unwrap().state();
+    assert!(saved.leases.is_empty() && saved.share.pass.is_empty());
+    assert!(saved.cancelling.is_empty() && saved.told.is_empty() && saved.waited.is_empty());
+    // aio's own saved broker has none of them: it boots all the same.
+    let aio_saved = json!({ "apps": {}, "reqs": [], "maxParallel": 2, "maxWaitMs": 60_000, "loadMs": {} });
+    assert_eq!(t.saved::<Broker>(8, aio_saved).unwrap().state().max_parallel, 2);
+}
+
+#[test]
+fn pause_holds_only_a_live_media_request() {
+    let mut w = world();
+    let mut media = req("m1", "app-a");
+    (media.model, media.status, media.end, media.note) = ("media/x".into(), Status::Active, 0, "paused".into());
+    let mut other = req("o1", "app-a");
+    (other.model, other.status, other.end) = ("ollama/mid:8b".into(), Status::Active, 0);
+    let mut over = req("d1", "app-a");
+    over.model = "media/x".into();
+    let b = w.t.seeded::<Broker>(json!({ "reqs": [media, other, over] }));
+    for id in ["o1", "d1", "nope"] {
+        assert!(!end(&mut w.t, b.pause_request(id.into(), true)).unwrap(), "{id}: nothing to hold");
+    }
+    // No media job runs on this machine: nothing held; resuming always lets go.
+    assert!(!end(&mut w.t, b.pause_request("m1".into(), true)).unwrap());
+    assert_eq!(b.state().reqs[0].note, "paused", "unchanged when nothing was held");
+    assert!(end(&mut w.t, b.pause_request("m1".into(), false)).unwrap());
+    assert_eq!(b.state().reqs[0].note, "", "resumed");
+}
+
+#[test]
+fn tokens_asks_the_media_engine() {
+    let mut w = world();
+    let b = w.broker.clone();
+    let e = end(&mut w.t, b.tokens("media/nope".into(), "a prompt".into())).unwrap_err();
+    assert_eq!(e.why, "media/nope is not a media model");
+    let media = aipro_media::catalog::CATALOG.iter().find(|e| e.media.is_some()).expect("a media model in the catalog");
+    let e = end(&mut w.t, b.tokens(format!("media/{}", media.id), "a prompt".into())).unwrap_err();
+    assert_eq!(e.why, "the media engine is not set up yet (it sets up on first use)");
+    assert_eq!(w.t.failures().len(), 2, "both refusals, heard by their caller");
+}

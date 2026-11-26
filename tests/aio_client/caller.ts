@@ -44,6 +44,8 @@ async function run() {
   say("as another", no);
   const panel = await p.call("broker", "set_max_parallel", 9).then(() => "admitted", (e: Error) => e.message);
   say("panel", panel);
+  const d = await p.describe();
+  say("describe", Object.keys(d.cells.broker?.methods ?? {}).sort());
   // aio's documented short forms leave a trailing optional argument out.
   const short = await Promise.all([
     p.call("broker", "models"),

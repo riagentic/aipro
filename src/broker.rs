@@ -86,7 +86,9 @@ impl Default for PoolFacts {
 #[serde(rename_all = "camelCase")]
 pub struct Broker {
     pub apps: BTreeMap<String, AppStat>,
-    #[transient]
+    /// Saved, unlike the pool's facts and the pipelines: a `#[redact]` request (`ask`, `run`)
+    /// may change only what is saved, and it holds and beats leases. Cleared on restart, with
+    /// the other fields a request changes (`share`, `cancelling`, `told`, `waited`).
     pub leases: Vec<Lease>,
     /// Pipelines: models held together while they live.
     #[transient]
@@ -101,7 +103,6 @@ pub struct Broker {
     /// The user's app order, pauses, solo.
     pub policy: Policy,
     /// Whose turn it is among waiting apps (not kept on restart).
-    #[transient]
     pub share: Share,
     /// Model id → how long its load takes here (measured).
     pub load_ms: BTreeMap<String, u64>,
@@ -109,13 +110,10 @@ pub struct Broker {
     #[transient]
     pub pool: PoolFacts,
     /// Requests their caller cancelled: a queued one leaves at its next look.
-    #[transient]
     pub cancelling: BTreeSet<String>,
     /// Models the user was alerted about (hybrid or RAM), until they unload.
-    #[transient]
     pub told: BTreeSet<String>,
     /// The memory reason each model last waited for: logged once per episode.
-    #[transient]
     pub waited: BTreeMap<String, String>,
 }
 
@@ -148,14 +146,21 @@ fn live(r: &Req) -> bool {
     LIVE.contains(&r.status)
 }
 
-/// A request still live in the store died with the last process.
+/// Request `id`, live, on the media engine.
+fn live_media(r: &Req, id: &str) -> bool {
+    r.id == id && live(r) && r.model.starts_with("media/")
+}
+
+/// A request still live in the store died with the last process, and its leases, turns and
+/// cancels with it.
 fn restored(mut b: Broker) -> Broker {
     for r in b.reqs.iter_mut().filter(|r| live(r)) {
         r.status = Status::Failed;
         r.note = "aipro restarted".into();
         r.end = r.at;
     }
-    b
+    let d = Broker::default();
+    Broker { leases: d.leases, share: d.share, cancelling: d.cancelling, told: d.told, waited: d.waited, ..b }
 }
 
 /// What a caller sees: an app its own requests and leases; the door those of remote apps; the
@@ -188,21 +193,16 @@ fn user(c: &Caller) -> Option<User<'_>> {
     }
 }
 
-/// `aipro_sched::remote::caller_may` for the methods whose first argument is the caller itself.
-fn may(c: &Caller, name: &str, who: &str) -> bool {
-    caller_may(user(c), name, &[Value::from(who)])
-}
-fn may_ask(_: &Broker, c: &Caller, who: String, _: Value, _: Value, _: Option<Value>) -> bool {
-    may(c, "ask", &who)
-}
-fn may_connect(_: &Broker, c: &Caller, who: String, _: Value, _: Option<Value>) -> bool {
-    may(c, "connect", &who)
-}
-fn may_open(_: &Broker, c: &Caller, who: String, _: Value, _: Option<Value>) -> bool {
-    may(c, "open", &who)
-}
-fn may_drop(_: &Broker, c: &Caller, who: String) -> bool {
-    may(c, "dropApp", &who)
+/// `aipro_sched::remote::caller_may` for the methods whose first argument is the caller itself:
+/// an app as itself, the door for remote apps only. Checked in the method, not in a `#[client]`
+/// rule, so `describe()` lists the method as aio's did (its rule ran with no arguments); refused
+/// as a rule refuses (access denied).
+fn as_itself(cx: &Cx, name: &str, who: &str) -> aio::Result {
+    let caller = Caller { by: cx.by().clone(), role: cx.role().map(String::from) };
+    match caller_may(user(&caller), name, &[Value::from(who)]) {
+        true => Ok(()),
+        false => Err(Rejected::denied(name, "is refused by caller_may")),
+    }
 }
 
 /// An app id: 1–64 of [a-zA-Z0-9_.@-].
@@ -1078,10 +1078,11 @@ impl Broker {
     }
 
     /// Hold a model for many runs: a lease, beaten every 10 s.
-    #[client(allow = may_connect)]
+    #[client]
     #[mode(parallel)]
     #[long]
     pub async fn connect(&mut self, cx: &Cx, app: String, need: Value, priority: Option<Value>) -> aio::Result<Grant> {
+        as_itself(cx, "connect", &app)?;
         app_ok(&app)?;
         let asked: Need = need_of(&need)?;
         let prio: Priority = checked_priority(priority.as_ref())?;
@@ -1102,7 +1103,7 @@ impl Broker {
     /// Hold a pipeline: every stage's model at once, all or nothing, and pinned while the
     /// session lives. This is what keeps a voice-to-voice loop from swapping its ear out to run
     /// its mouth.
-    #[client(allow = may_open)]
+    #[client]
     pub fn open(
         &mut self,
         cx: &Cx,
@@ -1110,6 +1111,7 @@ impl Broker {
         pipeline: Value,
         priority: Option<Value>,
     ) -> aio::Result<SessionGrant> {
+        as_itself(cx, "open", &app)?;
         app_ok(&app)?;
         pipeline_ok(&pipeline)?;
         let priority = checked_priority(priority.as_ref())?;
@@ -1180,7 +1182,8 @@ impl Broker {
 
     /// One call, whole job: connect → run → release. What a `peer("aipro")` caller uses;
     /// `connect` + `run` keep a model warm across many calls.
-    #[client(allow = may_ask)]
+    #[client]
+    #[redact]
     #[mode(parallel)]
     #[long]
     pub async fn ask(
@@ -1191,6 +1194,7 @@ impl Broker {
         req: Value,
         priority: Option<Value>,
     ) -> aio::Result<Response> {
+        as_itself(cx, "ask", &app)?;
         app_ok(&app)?;
         let mut asked: Need = need_of(&need)?;
         let Some(prio) = priority_of(priority.as_ref()) else {
@@ -1260,9 +1264,10 @@ impl Broker {
     }
 
     /// A caller app went away: its leases and pipelines go with it (no wait for the TTL).
-    #[client(allow = may_drop)]
+    #[client(role = "door")]
     #[allow(non_snake_case)]
-    pub fn dropApp(&mut self, app: String) -> aio::Result {
+    pub fn dropApp(&mut self, cx: &Cx, app: String) -> aio::Result {
+        as_itself(cx, "dropApp", &app)?;
         app_ok(&app)?;
         self.leases.retain(|x| x.app != app);
         self.sessions.retain(|x| x.app != app);
@@ -1304,6 +1309,7 @@ impl Broker {
     }
 
     #[client]
+    #[redact]
     #[mode(parallel)]
     #[long]
     pub async fn run(&mut self, cx: &Cx, lease_id: String, req: Value) -> aio::Result<Response> {
@@ -1327,23 +1333,33 @@ impl Broker {
         Ok(s.done.take().unwrap_or_else(|| Reply::Declined(failed("the request was lost"))))
     }
 
-    /// Hold a running media request between sampler steps, or resume it (aio's `pause`, a name
-    /// aio-rs keeps for `Handle::pause`). false: nothing to hold.
+    /// Hold a running media request between sampler steps (its weights stay loaded), or resume
+    /// it. false: no live media request `id`, or nothing held. (aio's `pause`: a name aio-rs
+    /// keeps for `Handle::pause`.)
     #[client]
-    pub fn pause_request(&mut self, id: String, on: bool) -> aio::Result<bool> {
-        // media: the media engine's pause (weights stay loaded) once aipro_engines has one; until
-        // then no media request runs here, so there is nothing to hold.
-        let _ = (id, on);
-        Ok(false)
+    pub async fn pause_request(&mut self, id: String, on: bool) -> aio::Result<bool> {
+        if !self.reqs.iter().any(|r| live_media(r, &id)) {
+            return Ok(false);
+        }
+        let held: bool = aipro_engines::media::pause(on).await;
+        if held && let Some(r) = self.reqs.iter_mut().find(|r| live_media(r, &id)) {
+            r.note = if on { "paused".into() } else { String::new() };
+        }
+        Ok(held)
     }
 
     /// How much of a prompt a media model reads, by its own tokenizer.
     #[client]
-    pub fn tokens(&mut self, model: String, prompt: String) -> aio::Result<TokenCount> {
-        ensure!(model.starts_with("media/"), "a media model id (media/…)");
-        let _ = prompt;
-        // media: the media engine's tokenizer once aipro_engines has one.
-        reject!("{model}: no media engine on this machine")
+    #[redact]
+    #[mode(parallel)]
+    pub async fn tokens(&mut self, model: String, prompt: String) -> aio::Result<TokenCount> {
+        let n: Result<(u64, u64), String> = async move {
+            let name = model.strip_prefix("media/").unwrap_or(&model);
+            aipro_engines::media::tokens(name, &prompt).await
+        }
+        .await;
+        let (count, limit) = n.map_err(Rejected::new)?;
+        Ok(TokenCount { count, limit })
     }
 
     /// Fetch a model and what it needs ahead of first use; progress as stream pieces. false:

@@ -53,10 +53,8 @@ fn engine_dir() -> PathBuf {
 }
 
 /// llama.master's builds: aipro adopts its llama.cpp, runs its Strata and Basalt in place.
-static BUILDS: LazyLock<PathBuf> = LazyLock::new(|| {
-    let home = std::env::var_os("HOME").unwrap_or_else(|| ".".into());
-    PathBuf::from(home).join(".llama-master/data/files/builds")
-});
+static BUILDS: LazyLock<PathBuf> =
+    LazyLock::new(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".llama-master/data/files/builds"));
 
 /// Coding and reasoning get 64K tokens (agents send whole files) — measured to stay inside the
 /// need estimate: Qwen3.8 27B Q4 20.9 GB of 21.2. Every other model 16K: Hy-MT2 at 64K no longer

@@ -11,10 +11,9 @@ dir = "ltr"             # ltr | rtl | auto: the page's direction, never guessed 
 # maintainer = "Name <email>" # the Debian package's: ax build --deb asks for it
 
 [history]
-# Each step of a request (its input, the pieces it streamed) is a logged step:
-# kept an hour, never stepped through, so prompts and answers don't linger.
+# A request's steps are #[redact]: the log keeps the state they made, never a
+# prompt or an answer. An hour: each step stores the broker's state.
 keep = "1h"
-travel = false
 
 [capabilities]
 network = []            # hosts aio may reach besides this machine: "api.example.org", "*.example.org", "lan", "*"

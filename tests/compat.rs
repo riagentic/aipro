@@ -132,6 +132,13 @@ fn aio_apps_call_aipro_unchanged() {
     assert!(other.as_str().is_some_and(|s| s != "admitted"), "an app asks as itself only: {other}");
     let panel = step("panel");
     assert!(panel.as_str().is_some_and(|s| s != "admitted"), "the panel's methods are the panel's: {panel}");
+    // What it may call, as aio's aipro listed it (wire-name: `pause` once aio-rs lets a method take it).
+    let mut client: Vec<String> = aipro_sched::remote::CLIENT
+        .iter()
+        .map(|m| if *m == "pause" { "pause_request".into() } else { m.to_string() })
+        .collect();
+    client.sort();
+    assert_eq!(step("describe"), json!(client));
     // aio-rs gap: a trailing optional argument left out (aio's documented `ask(who, need, req)`,
     // `models()`) is refused as "bad arguments" until aio-rs takes a missing one as null.
     let short = step("short form");

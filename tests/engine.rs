@@ -306,3 +306,27 @@ async fn a_transcript_its_model_could_not_translate_comes_back_in_english() {
     assert_eq!(segs, ["EN dobrý den.", " ", "EN jak se máte"], "blank segments kept as they were");
     assert!(w.broker.state().leases.is_empty(), "the translation's lease is gone too");
 }
+
+#[tokio::test]
+async fn the_event_log_keeps_no_prompt_and_no_answer() {
+    let w = world(vec![model("a", &[Cap::Text], true)]);
+    let b = &w.broker;
+    let say = json!({ "v": 1, "id": "p1", "input": { "text": "violet kestrel quartz" } });
+    out(ask(&w, "app-a", "music/a", say).await.unwrap());
+    let g = b.connect("app-a".into(), json!({ "model": "music/a" }), None).unwrap().await.unwrap();
+    let Reply::Ok(g) = g else { panic!("declined") };
+    let run = json!({ "v": 1, "id": "p2", "input": { "text": "amber heron" } });
+    out(b.run(g.lease.id.clone(), run).unwrap().await.unwrap());
+    _ = b.tokens("media/x".into(), "cobalt lynx".into()).unwrap().await;
+    let events = b.store(|s| s.events()).unwrap();
+    let methods: Vec<&str> = events.iter().map(|e| e.method.as_str()).collect();
+    assert!(methods.iter().any(|m| m.starts_with("ask.")), "the ask's steps are logged: {methods:?}");
+    let text = aio::serde_json::to_string(&events.iter().map(|e| (&e.args, &e.inputs)).collect::<Vec<_>>()).unwrap();
+    for secret in ["violet", "VIOLET", "kestrel", "amber", "HERON", "cobalt"] {
+        assert!(!text.contains(secret), "{secret} is in the event log");
+    }
+    let content = |m: &str| m.starts_with("ask") || m.starts_with("run") || m.starts_with("tokens");
+    for e in events.iter().filter(|e| content(&e.method)) {
+        assert!(e.args.get("$redacted").is_some(), "{}: {}", e.method, e.args);
+    }
+}
