@@ -2,10 +2,25 @@
 // A release build on Windows is a window app: no console opens with it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 use aio_shell::Start;
+use aio_shell::desktop::{Item, Tray};
+use app::ui::cells::{broker, pool, remote};
+
+/// The tray's menu (the runtime adds Show, Hide and Quit after it).
+static TRAY: [Item; 4] =
+    [Item::go("Overview", "/"), Item::go("Requests", "/requests"), Item::go("Tasks", "/tasks"), Item::SEPARATOR];
 
 fn main() -> std::io::Result<()> {
     let cfg = aio::config!();
     let Start::Run(dirs) = aio_shell::start(&cfg, aio::app_version!())? else { return Ok(()) };
-    _ = app::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
-    aio_shell::run(app::App, aio_shell::Window { width: 900, height: 640, ..aio_shell::Window::of(&cfg) }, &dirs)
+    // cell port: the three cells open on this app's store, for the panel alone. Serving
+    // other apps (aio callers over the local socket, the door, the OpenAI address), the
+    // 2 s probes and sweeps, and reaping engines at start go here with the cells' logic.
+    _ = pool::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
+    _ = broker::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
+    _ = remote::SOURCE.set(aio::Source::for_app(&cfg, &dirs)?);
+    // A service other apps depend on: closing the window hides it; the tray's
+    // Quit (or `ax stop`) ends aipro.
+    let tray = Tray { tooltip: Some("aipro — local AI for aio apps"), close_to_tray: true, menu: &TRAY };
+    let win = aio_shell::Window { width: 1280, height: 820, tray: Some(tray), ..aio_shell::Window::of(&cfg) };
+    aio_shell::run(app::App, win, &dirs)
 }

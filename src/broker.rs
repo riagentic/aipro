@@ -71,4 +71,45 @@ impl Default for Broker {
 }
 
 #[aio::methods]
-impl Broker {}
+#[allow(unused_variables, reason = "stubs: the cell port fills them")]
+impl Broker {
+    // stubs: panel calls
+    /// Cancel a live request (a queued one is dropped); false: none such. Async in aio.
+    pub fn cancel(&mut self, id: String) -> aio::Result<bool> {
+        aio::reject!("not ported yet")
+    }
+
+    /// Move an app up (-1) or down (+1) the user's order.
+    pub fn move_app(&mut self, id: String, dir: isize) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Pause / resume an app: paused, it gets no new work.
+    pub fn pause_app(&mut self, id: String, on: bool) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Serve only this app (None: everyone again).
+    pub fn solo_app(&mut self, id: Option<String>) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Drop an app from the list (it comes back, last, when it calls again).
+    pub fn forget_app(&mut self, id: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    pub fn set_max_wait(&mut self, ms: u64) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Move a queued request to the front (+1) or behind the others (-1).
+    pub fn reorder(&mut self, id: String, dir: isize) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Drop every finished request from the list.
+    pub fn clear_done(&mut self) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+}

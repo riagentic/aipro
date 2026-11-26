@@ -76,4 +76,40 @@ impl Default for Pool {
 }
 
 #[aio::methods]
-impl Pool {}
+#[allow(unused_variables, reason = "stubs: the cell port fills them")]
+impl Pool {
+    // stubs: panel calls
+    /// VRAM this GPU keeps free for the OS, monitors and other programs.
+    pub fn set_reserve(&mut self, gpu_id: String, bytes: u64) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// The task's default model; None (or the recommended one) = back to the recommended default.
+    pub fn prefer(&mut self, task: TaskId, model_id: Option<String>) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Load or unload a model (Ollama and own engines). Async in aio.
+    pub fn set_loaded(&mut self, model_id: String, on: bool) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Fetch a catalog model. Async (long) in aio.
+    pub fn download(&mut self, model_id: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    pub fn cancel_download(&mut self, model_id: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Delete a model aipro downloaded (never a linked one). Async in aio.
+    pub fn remove(&mut self, model_id: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Start or stop an own engine. Async in aio.
+    pub fn set_engine(&mut self, id: String, on: bool) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+}

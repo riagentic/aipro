@@ -8,7 +8,10 @@ aio_shell::android_app!(aio_shell::android::App {
     root: app::App,
     window: aio_shell::Window::default(),
     setup: |cfg, dirs| {
-        _ = app::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
+        use app::ui::cells::{broker, pool, remote};
+        _ = pool::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
+        _ = broker::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
+        _ = remote::SOURCE.set(aio::Source::for_app(cfg, dirs)?);
         Ok(())
     },
 });

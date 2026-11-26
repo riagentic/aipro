@@ -34,7 +34,8 @@ part with examples: https://github.com/riagentic/aio-rs/blob/v0.5.0/docs/README.
 
 ## This app
 
-- `src/lib.rs` is the app: its cell and its window. `app/` is its launcher; `aio.toml` its one config.
+- `src/lib.rs` is the app: its cells (`src/{pool,broker,remote}.rs`) and its panel (`src/ui/`, a
+  module per tab, `src/ui/cells.rs` a client per cell). `app/` is its launcher; `aio.toml` its one config.
 - `ax build aipro` makes its installable app; ax builds into one build folder per machine
   (plain `cargo` builds its own `target/`). A missing tool: `ax setup --check` names it.
 - The same window elsewhere: `ax dev aipro --web` / `ax build aipro --web` (a browser: `src/lib.rs`'s

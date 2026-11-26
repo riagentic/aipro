@@ -42,4 +42,26 @@ impl Default for Remote {
 }
 
 #[aio::methods]
-impl Remote {}
+#[allow(unused_variables, reason = "stubs: the cell port fills them")]
+impl Remote {
+    // stubs: panel calls
+    /// Open or shut the door to other machines. Async in aio.
+    pub fn allow(&mut self, on: bool) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// The door's port (reopened when allowed). Async in aio.
+    pub fn set_port(&mut self, port: u16) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// A key for a remote app: its hash only (the panel shows the key once). Async in aio.
+    pub fn add_app(&mut self, app: String, hash: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+
+    /// Revoke: the key stops working, and its live connection ends. Async in aio.
+    pub fn remove_app(&mut self, app: String) -> aio::Result {
+        aio::reject!("not ported yet")
+    }
+}
