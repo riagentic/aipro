@@ -10,6 +10,10 @@ static TRAY: [Item; 4] =
     [Item::go("Overview", "/"), Item::go("Requests", "/requests"), Item::go("Tasks", "/tasks"), Item::SEPARATOR];
 
 fn main() -> std::io::Result<()> {
+    // The door to other machines, started by aipro (app::door): its own app, no window.
+    if std::env::args().any(|a| a == "--door") {
+        return app::door::serve(aio::app_version!());
+    }
     let cfg = aio::config!();
     let Start::Run(dirs) = aio_shell::start(&cfg, aio::app_version!())? else { return Ok(()) };
     // The cells, served to aio apps on aio's local socket (proven callers), the 2 s probes and
