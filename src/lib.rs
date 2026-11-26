@@ -1,5 +1,9 @@
 //! The app: its cell (the state, saved, and the only ways to change it)
 //! and its window. `ax dev` hot-patches all of this library.
+pub mod broker;
+pub mod pool;
+pub mod remote;
+
 use aio::ui::prelude::*;
 
 /// What the app keeps: each change shown at once and saved within 100 ms

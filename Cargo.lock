@@ -120,6 +120,7 @@ dependencies = [
  "aipro-contract",
  "aipro-io",
  "aipro-media",
+ "aipro-pick",
  "aipro-runners",
  "aipro-sched",
 ]

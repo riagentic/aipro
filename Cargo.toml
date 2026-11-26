@@ -34,6 +34,7 @@ aipro-runners = { path = "crates/runners" }
 aipro-media = { path = "crates/media" }
 aipro-sched = { path = "crates/sched" }
 aipro-io = { path = "crates/io" }
+aipro-pick = { path = "crates/pick" }
 
 # `aio::testing` for the tests alone: the app's own builds leave it out.
 [dev-dependencies]
