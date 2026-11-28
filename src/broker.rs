@@ -560,6 +560,10 @@ impl Broker {
             boost: None,
             ran: None,
             priority: None,
+            step: None,
+            steps: None,
+            mode: None,
+            mode_detail: None,
         };
         self.add(r, at);
         self.app(who, at).refused += 1;
@@ -683,6 +687,10 @@ impl Broker {
             boost: Some(0),
             ran: None,
             priority: Some(l.priority),
+            step: None,
+            steps: None,
+            mode: None,
+            mode_detail: None,
         };
         self.add(row, start);
         if let Some(x) = self.leases.iter_mut().find(|x| x.id == l.id) {

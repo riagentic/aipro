@@ -22,6 +22,10 @@ pub fn req(id: &str, app: &str, model: &str, status: Status, end: u64, at: u64) 
         boost: None,
         ran: None,
         priority: None,
+        step: None,
+        steps: None,
+        mode: None,
+        mode_detail: None,
     }
 }
 

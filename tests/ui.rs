@@ -89,6 +89,10 @@ fn req(id: &str, app: &str, status: Status, note: &str) -> Req {
         boost: None,
         ran: None,
         priority: Some(Priority::Interactive),
+        step: None,
+        steps: None,
+        mode: None,
+        mode_detail: None,
     }
 }
 

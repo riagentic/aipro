@@ -278,3 +278,13 @@ fn both_keys_read_as_needs() {
     let q: aipro_contract::Pipeline = serde_json::from_str(r#"{"preset":"voice"}"#).unwrap();
     assert!(matches!(q, aipro_contract::Pipeline::Preset { .. }));
 }
+
+#[test]
+fn a_ts_row_with_a_media_runs_last_progress_round_trips() {
+    // The TS aipro spread each progress chunk onto the request's row, so its saved rows carry
+    // the media fields too; they load and are written back as they were.
+    let r: Req = rt(
+        r#"{"id":"m1","app":"t2v","task":"video.generate","model":"media/wan","status":"done","pct":1,"phase":"denoise","note":"","rate":0,"avg":0,"unit":"","at":1,"end":2,"step":30,"steps":30,"mode":"hybrid","modeDetail":"2 cards"}"#,
+    );
+    assert_eq!((r.step, r.mode, r.mode_detail.as_deref()), (Some(30), Some(Mode::Hybrid), Some("2 cards")));
+}

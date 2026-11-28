@@ -430,6 +430,10 @@ fn req(id: &str, app: &str) -> Req {
         boost: None,
         ran: None,
         priority: None,
+        step: None,
+        steps: None,
+        mode: None,
+        mode_detail: None,
     }
 }
 

@@ -552,6 +552,16 @@ pub struct Req {
     /// The app's: interactive or background.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<Priority>,
+    /// The TS aipro kept a media run's last progress on its row (the step of `steps`, the mode):
+    /// read and written back as it was, so its saved rows load and a rollback finds them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    #[serde(rename = "modeDetail", skip_serializing_if = "Option::is_none")]
+    pub mode_detail: Option<String>,
 }
 
 /// A file aipro wrote (in ~/.aipro/outputs) — the app copies or moves it.
