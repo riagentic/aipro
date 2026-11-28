@@ -22,6 +22,8 @@ def opt(flag, default=None):
 
 own = "--family" in args or (args[:1] == ["serve"])
 model = os.path.basename(opt("-m", "")) or ("strata" if "--family" in args else "basalt")
+# the name it answers to: llama-server its file's; Strata and Basalt their own, never aipro's
+SERVED = f"{model}-served" if own else model
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"pid": os.getpid(), "model": model, "args": args, "cwd": os.getcwd()}) + "\n")
 
@@ -57,6 +59,8 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_GET(self):
+        if self.path == "/v1/models":
+            return self.reply(200, json.dumps({"data": [{"id": SERVED}]}))
         if self.path != "/health":
             return self.reply(404, "{}")
         if "hang" in model:
@@ -69,6 +73,8 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length", "0"))
         body = json.loads(self.rfile.read(n) or b"{}")
         assert body.get("stream") is True
+        if own and body.get("model") != SERVED:  # Strata and Basalt answer to their own name only
+            return self.reply(404, json.dumps({"error": {"code": "model_not_found"}}))
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.end_headers()

@@ -414,6 +414,8 @@ struct Srv {
     plan: Option<Plan>,
     /// GPU ids it is on.
     gpus: Vec<String>,
+    /// The model name it answers to (its `/v1/models`): Strata and Basalt refuse any other.
+    served: std::sync::OnceLock<String>,
 }
 
 /// model id → server (loading or loaded).
@@ -434,6 +436,13 @@ async fn healthy(port: u16, own: bool) -> bool {
         }
         _ => false,
     }
+}
+
+/// The model name a server answers to: the first of its `/v1/models`.
+async fn served(port: u16) -> Option<String> {
+    let r = LOOPBACK.get(format!("http://127.0.0.1:{port}/v1/models")).timeout(Duration::from_secs(5)).send().await;
+    let v: Value = r.ok()?.json().await.ok()?;
+    v["data"][0]["id"].as_str().map(String::from)
 }
 
 /// What a request's load needs to know, owned: the load outlives any one request.
@@ -546,6 +555,7 @@ async fn try_start(
         since: now_ms(),
         plan: p.clone(),
         gpus: on.iter().map(|n| format!("nvidia:{n}")).collect(),
+        served: std::sync::OnceLock::new(),
     });
     lock(&SERVERS).insert(id.clone(), srv.clone());
     loading.srv = Some(srv.clone());
@@ -583,6 +593,9 @@ async fn try_start(
             say(Progress::new("load", Some(pct), None));
         }
         if healthy(port, own.is_some()).await {
+            if let Some(name) = served(port).await {
+                _ = srv.served.set(name);
+            }
             srv.ready.store(true, Ordering::SeqCst);
             lock(&LAST_LOAD).insert(id.clone(), t0.elapsed().as_millis() as u64);
             loading.armed = false;
@@ -930,9 +943,10 @@ async fn run(ctx: RunCtx) -> Result<Output, String> {
             STARTS.join(&id, move |say| start_server(load, say), |p| (ctx.progress)(p)).await?
         }
     };
+    let name = s.served.get().cloned().unwrap_or_else(|| ctx.model.name.clone());
     let ctx = RunCtx {
         endpoint: format!("http://127.0.0.1:{}", s.port),
-        model: Model { loaded: true, ..ctx.model.clone() },
+        model: Model { loaded: true, name, ..ctx.model.clone() },
         ..ctx
     };
     open_ai(&ctx).await
