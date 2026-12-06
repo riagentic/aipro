@@ -262,8 +262,31 @@ impl Stream {
     }
 }
 
+/// The largest body taken (it is held in memory).
+const BODY_MAX_B: usize = 512 << 20;
+
+/// `host[:port]` names this machine.
+fn loopback(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((h, port)) if port.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => host,
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|l| name.eq_ignore_ascii_case(l))
+}
+
+/// A web page's doing: the browser names the page (`Origin`), or the page's own name was pointed
+/// here (`Host`). A program sends neither; an app's own page (`app://…`) is no web page.
+fn from_the_web(h: &hyper::HeaderMap) -> bool {
+    let text = |k| h.get(k).map(|v| v.to_str().unwrap_or("?"));
+    let page = text(hyper::header::ORIGIN).is_some_and(|o| {
+        let host = o.strip_prefix("http://").or(o.strip_prefix("https://"));
+        o == "null" || o == "?" || host.is_some_and(|h| !loopback(h))
+    });
+    page || text(hyper::header::HOST).is_some_and(|h| !loopback(h))
+}
+
 async fn bytes(req: hyper::Request<Incoming>) -> Option<Bytes> {
-    Some(req.into_body().collect().await.ok()?.to_bytes())
+    Some(http_body_util::Limited::new(req.into_body(), BODY_MAX_B).collect().await.ok()?.to_bytes())
 }
 
 /// The body as JSON; None when it is not (or is JS-falsy, like TS `!body`).
@@ -512,6 +535,9 @@ fn voices() -> Res {
 
 async fn serve(app: Arc<App>, req: hyper::Request<Incoming>) -> Result<Res, Infallible> {
     let r = match (req.method(), req.uri().path()) {
+        _ if from_the_web(req.headers()) => {
+            Ok(json_res(403, &json!({ "error": { "message": "not for web pages", "type": "invalid" } })))
+        }
         (&Method::POST, "/v1/chat/completions") => chat(&app, req).await,
         (&Method::GET, "/v1/models") => Ok(models(&app).await),
         (&Method::POST, "/v1/audio/transcriptions") => transcribe(&app, req, false).await,
@@ -532,6 +558,29 @@ mod tests {
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
+
+    #[test]
+    fn web_pages_are_told_apart() {
+        let web = |k: &'static str, v: &str| {
+            from_the_web(&hyper::HeaderMap::from_iter([(
+                hyper::header::HeaderName::from_static(k),
+                HeaderValue::from_str(v).unwrap(),
+            )]))
+        };
+        for h in ["localhost", "127.0.0.1:7844", "LocalHost:1", "[::1]:7844", "[::1]"] {
+            assert!(!web("host", h), "{h}");
+        }
+        for h in ["evil.example", "evil.example:7844", "127.0.0.1.evil.example", "localhost:80@evil.example"] {
+            assert!(web("host", h), "{h}");
+        }
+        for o in ["https://evil.example", "http://127.0.0.1.evil.example:80", "null"] {
+            assert!(web("origin", o), "{o}");
+        }
+        for o in ["http://localhost:3000", "https://127.0.0.1", "app://notes", "vscode-webview://x"] {
+            assert!(!web("origin", o), "{o}");
+        }
+        assert!(!from_the_web(&hyper::HeaderMap::new()));
+    }
 
     /// Answers by the last message: "tools", "refuse", "boom", "hang" (until cancelled); else
     /// streams "Hel" "lo". Speech: checks the upload / writes audio into `dir`.
@@ -727,7 +776,8 @@ mod tests {
         let (fake, h) = start(&d).await;
         let body = chat_body("hang", stream);
         let mut c = tokio::net::TcpStream::connect(h.addr).await.unwrap();
-        let head = format!("POST /v1/chat/completions HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n", body.len());
+        let head =
+            format!("POST /v1/chat/completions HTTP/1.1\r\nhost: localhost\r\ncontent-length: {}\r\n\r\n", body.len());
         c.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
         if stream {
             let mut got = Vec::new();
