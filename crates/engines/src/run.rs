@@ -66,6 +66,13 @@ fn read_image(p: &str) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("{p}: {e}"))
 }
 
+/// An error the server sent mid-stream (llama-server: the context is full): the answer so far is
+/// cut, never whole.
+fn stream_error(j: &Value) -> Option<String> {
+    let e = j.get("error").filter(|e| !e.is_null())?;
+    Some(e["message"].as_str().or(e.as_str()).map_or_else(|| e.to_string(), String::from))
+}
+
 /// A file of this machine a caller on another one named: it has no path here, only blobs (or the
 /// bytes or web address of a picture; a voice by name).
 fn names_a_path(i: &Input) -> Option<&str> {
@@ -154,6 +161,9 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
                 continue;
             }
             let j: Value = serde_json::from_str(e).map_err(|err| format!("{err}: {e}"))?;
+            if let Some(why) = stream_error(&j) {
+                return Err(why);
+            }
             let d = &j["choices"][0]["delta"];
             let some = |k: &str| d[k].as_str().is_some_and(|s| !s.is_empty());
             if some("content") || some("reasoning_content") || some("reasoning") {
@@ -245,6 +255,15 @@ pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mid_stream_error_is_the_answers_failure() {
+        let full = json!({ "error": { "code": 500, "message": "Context size has been exceeded." } });
+        assert_eq!(stream_error(&full).as_deref(), Some("Context size has been exceeded."));
+        assert_eq!(stream_error(&json!({ "error": "gone" })).as_deref(), Some("gone"));
+        assert_eq!(stream_error(&json!({ "error": null, "choices": [] })), None);
+        assert_eq!(stream_error(&json!({ "choices": [{ "delta": { "content": "x" } }] })), None);
+    }
 
     #[test]
     fn a_remote_caller_names_no_path() {
