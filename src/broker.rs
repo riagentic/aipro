@@ -825,6 +825,8 @@ impl Broker {
             ..Progress::default()
         });
         _ = cx.part(&piece);
+        let id = s.id.clone();
+        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::tell(&id, piece) }));
         Some(Todo::Nap(2_000.min(s.deadline - now)))
     }
 

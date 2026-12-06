@@ -92,6 +92,13 @@ pub fn subscribe(id: &str) -> mpsc::UnboundedReceiver<Chunk> {
     rx
 }
 
+/// A piece of request `id` from before its run (why it waits), to its in-process listeners.
+pub fn tell(id: &str, c: Chunk) {
+    if let Some(r) = runs().get(id) {
+        r.subs.iter().for_each(|s| _ = s.send(c.clone()));
+    }
+}
+
 /// Room or a slot may have freed: every waiting request looks again.
 pub fn kick() {
     WAKE.send_modify(|n| *n = n.wrapping_add(1));
