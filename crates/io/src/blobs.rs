@@ -38,7 +38,9 @@ fn local(store: &impl BlobStore, inputs: &Path, r: &str) -> Result<String, Strin
         let e = |e: io::Error| format!("blob {id}: {e}");
         let mut src = store.open(id).map_err(e)?.ok_or_else(|| format!("no blob {id} — upload it first"))?;
         fs::create_dir_all(inputs).map_err(e)?;
-        let tmp = inputs.join(format!("{id}.part"));
+        // its own: two requests may copy the same blob at once
+        static N: AtomicU64 = AtomicU64::new(0);
+        let tmp = inputs.join(format!("{id}.{}-{}.part", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let mut f = fs::File::create(&tmp).map_err(e)?;
         io::copy(&mut src, &mut f).map_err(e)?;
         f.sync_all().map_err(e)?; // never a short file under the id after a crash
