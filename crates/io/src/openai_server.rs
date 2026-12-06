@@ -62,7 +62,7 @@ pub fn port() -> u16 {
 
 /// How long [`down`] lets requests in flight finish: a queued stream may wait for hours. Past it they
 /// are cut (their asks cancelled).
-const DRAIN: Duration = Duration::from_secs(5);
+const DRAIN: Duration = Duration::from_secs(2);
 
 /// Opens the address on 127.0.0.1:`port` (0: any free port). `home`: aipro's home (uploads pass
 /// through `<home>/work`). `Err`: the port is taken (or not ours to bind), the address stays shut.

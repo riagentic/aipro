@@ -87,11 +87,13 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
         stopping.store(true, Ordering::Relaxed);
         let openai = OPENAI.lock().unwrap_or_else(|e| e.into_inner()).take();
         aio::rt().block_on(async {
-            if let Some(h) = openai {
-                aipro_io::openai_server::down(h).await;
-            }
-            door::close().await;
-            aipro_engines::engines::stop_all().await;
+            // side by side: the shell gives all of it 5 s
+            let openai = async {
+                if let Some(h) = openai {
+                    aipro_io::openai_server::down(h).await;
+                }
+            };
+            tokio::join!(openai, door::close(), aipro_engines::engines::stop_all());
         });
     });
     Ok(Booted { pool, broker, remote })
