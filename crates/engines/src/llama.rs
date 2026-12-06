@@ -812,6 +812,12 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     let caps = pool.caps();
     let on_disk = GGUFS.get().await?;
     let names: BTreeSet<&str> = on_disk.iter().map(|g| g.name.as_str()).collect();
+    // one that died after loading holds nothing: not loaded, nothing to free
+    let dead: Vec<String> = lock(&SERVERS)
+        .extract_if(|_, s| s.ready.load(Ordering::SeqCst) && !s.proc.running())
+        .map(|(id, _)| id)
+        .collect();
+    dead.iter().for_each(|id| hybrid_ended(id));
     let servers = lock(&SERVERS).clone();
     let kind = bin.as_ref().map_or(Kind::Cpu, |b| b.kind);
     let vulkan = kind == Kind::Vulkan;
