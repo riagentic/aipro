@@ -202,9 +202,13 @@ pub fn forget(id: &str) {
     kick();
 }
 
-/// Every request but `live` ended: what a cut-off call left behind goes.
-pub fn keep_only(live: &[String]) {
-    runs().retain(|id, r| {
+/// Every request but the `live` ones ended: what a cut-off call left behind goes. Asked with the
+/// runs held: a request is live in the broker before its input is held, so one that begins
+/// meanwhile is kept.
+pub fn keep_only(live: impl FnOnce() -> Vec<String>) {
+    let mut all = runs();
+    let live = live();
+    all.retain(|id, r| {
         let keep = live.contains(id) || r.held.is_none();
         if !keep && let Some(t) = &r.task {
             t.abort();

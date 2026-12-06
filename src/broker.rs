@@ -1263,7 +1263,6 @@ impl Broker {
     /// Expire leases whose app stopped beating (crash, sleep, network).
     #[every("5s")]
     pub fn sweep(&mut self, cx: &Cx) {
-        let live_ids: Vec<String> = self.reqs.iter().filter(|r| live(r)).map(|r| r.id.clone()).collect();
         let busy: BTreeSet<&str> = self.reqs.iter().filter(|r| live(r)).map(|r| r.model.as_str()).collect();
         let loaded: BTreeSet<&str> = self.pool.models.iter().filter(|m| m.loaded).map(|m| m.id.as_str()).collect();
         let told: BTreeSet<String> =
@@ -1276,7 +1275,9 @@ impl Broker {
         let ids: BTreeSet<String> = self.leases.iter().map(|l| l.id.clone()).collect();
         self.sessions = sessions_after(&self.sessions, &ids);
         // What a cut-off call left in memory goes with it.
-        cx.run(Effect::new("runs", move |_: Handle<Broker>| async move { runs::keep_only(&live_ids) }));
+        cx.run(Effect::new("runs", |b: Handle<Broker>| async move {
+            runs::keep_only(|| b.state().reqs.iter().filter(|r| live(r)).map(|r| r.id.clone()).collect());
+        }));
     }
 
     #[client]
