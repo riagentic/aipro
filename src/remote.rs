@@ -8,7 +8,7 @@ use crate::door;
 
 pub const DEFAULT_PORT: u16 = 7843;
 
-#[aio::cell(persist, shared, custom_default, id = "remote", visible = remote_for, diagnostics = false)]
+#[aio::cell(persist, shared, log_changes, custom_default, id = "remote", visible = remote_for, diagnostics = false)]
 #[serde(rename_all = "camelCase")]
 pub struct Remote {
     /// The user let other machines in.

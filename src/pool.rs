@@ -25,7 +25,7 @@ pub struct Download {
     pub note: String,
 }
 
-#[aio::cell(persist, shared, custom_default, id = "pool", version = 7, visible = pool_for, diagnostics = false)]
+#[aio::cell(persist, shared, log_changes, custom_default, id = "pool", version = 7, visible = pool_for, diagnostics = false)]
 #[serde(rename_all = "camelCase")]
 pub struct Pool {
     #[transient]

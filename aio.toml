@@ -11,8 +11,9 @@ dir = "ltr"             # ltr | rtl | auto: the page's direction, never guessed 
 # maintainer = "Name <email>" # the Debian package's: ax build --deb asks for it
 
 [history]
-# A request's steps are #[redact]: the log keeps the state they made, never a
-# prompt or an answer. An hour: each step stores the broker's state.
+# The cells are `log_changes`: the log keeps what a call changed of the saved
+# state, never a prompt or an answer, and every fold succeeds (the cells
+# always hold live facts, which are not saved).
 keep = "1h"
 
 [build]

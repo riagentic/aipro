@@ -82,7 +82,7 @@ impl Default for PoolFacts {
     }
 }
 
-#[aio::cell(persist, shared, custom_default, id = "broker", version = 8, restore = restored, visible = broker_for)]
+#[aio::cell(persist, shared, log_changes, custom_default, id = "broker", version = 8, restore = restored, visible = broker_for)]
 #[serde(rename_all = "camelCase")]
 pub struct Broker {
     pub apps: BTreeMap<String, AppStat>,
