@@ -377,18 +377,19 @@ fn read_layout(g: &Gguf) -> Option<Layout> {
     heads.ok().map(|h| layout_of(&h))
 }
 
-/// First shard → layout (None: unreadable); read once.
-static KNOWN: LazyLock<Mutex<HashMap<String, Option<Arc<Layout>>>>> = LazyLock::new(Mutex::default);
+/// First shard and the size of all → layout (None: unreadable); read once per size: shards still
+/// arriving, or a replaced file, are read again.
+static KNOWN: LazyLock<Mutex<HashMap<(String, u64), Option<Arc<Layout>>>>> = LazyLock::new(Mutex::default);
 static LAYOUTS: Flights<Option<Arc<Layout>>, ()> = Flights::new();
 
 async fn layout_for(g: &Gguf) -> Option<Arc<Layout>> {
-    if let Some(l) = lock(&KNOWN).get(&g.path) {
+    if let Some(l) = lock(&KNOWN).get(&(g.path.clone(), g.size_b)) {
         return l.clone();
     }
     let g = g.clone();
-    let key = g.path.clone();
+    let key = format!("{} {}", g.path, g.size_b);
     let job = move |_| async move {
-        let path = g.path.clone();
+        let path = (g.path.clone(), g.size_b);
         let l = tokio::task::spawn_blocking(move || read_layout(&g)).await.ok().flatten().map(Arc::new);
         lock(&KNOWN).insert(path, l.clone());
         Ok(l)
@@ -824,7 +825,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     };
     let mut models = vec![];
     for g in &on_disk {
-        if !lock(&KNOWN).contains_key(&g.path) {
+        if !lock(&KNOWN).contains_key(&(g.path.clone(), g.size_b)) {
             let g = g.clone();
             tokio::spawn(async move { layout_for(&g).await }); // read in the background
         }
@@ -834,7 +835,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
             Runner::Strata(_) => strata_need_b(g.size_b),
-            Runner::Llama => match lock(&KNOWN).get(&g.path).cloned().flatten() {
+            Runner::Llama => match lock(&KNOWN).get(&(g.path.clone(), g.size_b)).cloned().flatten() {
                 Some(l) => {
                     let f = pool.fit(&id);
                     let ctx = ctx_for(&id, &g.path).min(Some(l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
