@@ -54,14 +54,34 @@ pub struct RunCtx {
     pub remote: bool,
 }
 
+/// The largest picture read into a request.
+const IMAGE_MAX_B: u64 = 64 << 20;
+
+/// A picture's bytes: a regular file of a sane size (a device or a pipe would never end).
+fn read_image(p: &str) -> Result<Vec<u8>, String> {
+    let m = std::fs::metadata(p).map_err(|e| format!("{p}: {e}"))?;
+    if !m.is_file() || m.len() > IMAGE_MAX_B {
+        return Err(format!("{p}: not a picture file of at most {} MB", IMAGE_MAX_B >> 20));
+    }
+    std::fs::read(p).map_err(|e| format!("{p}: {e}"))
+}
+
+/// A file of this machine a caller on another one named: it has no path here, only blobs (or the
+/// bytes or web address of a picture; a voice by name).
+fn names_a_path(i: &Input) -> Option<&str> {
+    let here = |r: &&str| !["blob:", "data:", "http:", "https:"].iter().any(|s| r.starts_with(s));
+    let files = [&i.image, &i.audio, &i.video].into_iter().flatten().map(String::as_str);
+    let shown = i.messages.iter().flatten().flat_map(|m| m.images.iter().flatten()).map(String::as_str);
+    let voice = i.voice.as_deref().filter(|v| v.contains('/'));
+    files.chain(shown).chain(voice).filter(here).find(|r| !r.is_empty())
+}
+
 /// Ollama · LM Studio · llama.cpp: one OpenAI-compatible call.
 pub async fn open_ai(ctx: &RunCtx) -> Result<Output, String> {
     let i = &ctx.input;
     let mut input = i.clone();
     let read = |ms: Vec<aipro_contract::Msg>| async move {
-        tokio::task::spawn_blocking(move || inline_images(&ms, |p| std::fs::read(p).map_err(|e| format!("{p}: {e}"))))
-            .await
-            .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || inline_images(&ms, read_image)).await.map_err(|e| e.to_string())?
     };
     if let Some(ms) = &i.messages {
         input.messages = Some(read(ms.clone()).await?);
@@ -190,6 +210,9 @@ fn add_call(calls: &mut Vec<ToolCall>, t: &Value) {
 /// inputs become local files first and a remote caller's output files are published as blobs (a
 /// local one reads the path — no second copy).
 pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B>) -> Result<Output, String> {
+    if let Some(p) = names_a_path(&ctx.input).filter(|_| ctx.remote) {
+        return Err(format!("{p}: a path on this machine — upload the file and name it blob:<id>"));
+    }
     let own = engine_for(ctx.model.runtime.as_str());
     let (store, i) = (blobs.clone(), ctx.input.clone());
     let input = tokio::task::spawn_blocking(move || local_input(&*store, paths::home(), &i))
@@ -222,6 +245,30 @@ pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_remote_caller_names_no_path() {
+        let i = |v: Value| serde_json::from_value::<Input>(v).unwrap();
+        for v in [
+            json!({ "audio": "/x/a.wav" }),
+            json!({ "image": "a.png" }),
+            json!({ "video": "file:///x" }),
+            json!({ "voice": "/x/me.wav" }),
+            json!({ "messages": [{ "role": "user", "content": "", "images": ["blob:ab", "/x/a.png"] }] }),
+        ] {
+            assert!(names_a_path(&i(v.clone())).is_some(), "{v}");
+        }
+        let fine = json!({ "audio": "blob:ab", "image": "data:image/png;base64,", "voice": "af_heart", "text": "/x",
+            "messages": [{ "role": "user", "content": "/x", "images": ["https://x/a.png"] }] });
+        assert_eq!(names_a_path(&i(fine)), None);
+    }
+
+    #[test]
+    fn a_picture_is_a_regular_file() {
+        assert!(read_image("/dev/zero").is_err());
+        assert!(read_image("/").is_err());
+        assert!(read_image(file!().rsplit('/').next().unwrap()).is_err(), "no such file");
+    }
 
     #[test]
     fn tool_calls_assemble_from_pieces() {
