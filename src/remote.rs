@@ -92,8 +92,12 @@ impl Remote {
 impl Remote {
     #[every("2s")]
     #[mode(first)]
-    pub async fn refresh(&mut self) -> aio::Result {
+    pub async fn refresh(&mut self, cx: &Cx) -> aio::Result {
         let s: Seen = look(self.allowed.then_some(self.port)).await;
+        // shut while a revoke reopened it: it stays shut
+        if !self.allowed && s.running {
+            cx.run(Effect::new("close", |_: Handle<Remote>| door::close()));
+        }
         self.running = s.running;
         self.note = if self.allowed { s.note } else { String::new() };
         self.apps = s.apps;
