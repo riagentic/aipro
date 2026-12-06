@@ -213,7 +213,7 @@ async fn works(path: &str) -> bool {
     static N: AtomicU64 = AtomicU64::new(0);
     let p = Proc::new(format!("llama-check-{}", N.fetch_add(1, Ordering::Relaxed)), paths::run(), None);
     let ok = p.start(path, &["--version"], Spawn::default()).await.is_ok()
-        && tokio::time::timeout(Duration::from_secs(10), p.wait()).await == Ok(Some(0));
+        && tokio::time::timeout(Duration::from_secs(60), p.wait()).await == Ok(Some(0)); // a busy disk is slow, not broken
     p.stop(GRACE).await;
     ok
 }
