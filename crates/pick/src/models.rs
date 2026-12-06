@@ -344,7 +344,7 @@ pub fn parse_open_ai(body: &Value, runtime: RuntimeId) -> Vec<Model> {
 }
 
 /// A shard's suffix: `x-00001-of-00003` → `00001`.
-pub static SHARD: LazyLock<Regex> = LazyLock::new(|| re("-([0-9]{5})-of-[0-9]{5}$"));
+pub static SHARD: LazyLock<Regex> = LazyLock::new(|| re("-([0-9]{5})-of-([0-9]{5})$"));
 
 /// A file and its size: a folder's files, a repo's listing.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -385,21 +385,25 @@ pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
         })
     };
     let mut out: Vec<Gguf> = vec![];
+    // each group's shards still missing (a download under way)
+    let mut missing: Vec<i64> = vec![];
     for f in &ggufs {
         if adapter(&f.path) || MTP.is_match(&f.path) {
             continue;
         }
         let file = f.path.rsplit('/').next().unwrap_or("");
         let stem = file.strip_suffix(".gguf").unwrap_or(file);
-        let shard = SHARD.captures(stem).map(|c| c[1].to_string());
+        let shard = SHARD.captures(stem).map(|c| (c[1].to_string(), c[2].parse::<i64>().unwrap_or(0)));
         let name = SHARD.replace(stem, "").into_owned();
         let i = out.iter().position(|g| g.name == name).unwrap_or_else(|| {
             out.push(Gguf { quant: quant_of(&name), name, path: String::new(), size_b: 0, mmproj: None });
+            missing.push(shard.as_ref().map_or(0, |s| s.1));
             out.len() - 1
         });
         let g = &mut out[i];
         g.size_b += f.size_b;
-        if shard.as_deref().is_none_or(|s| s.parse::<u32>() == Ok(1)) {
+        missing[i] -= i64::from(shard.is_some());
+        if shard.as_ref().is_none_or(|s| s.0.parse::<u32>() == Ok(1)) {
             g.path = f.path.clone();
         }
         if g.mmproj.is_none() {
@@ -407,7 +411,8 @@ pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
                 ggufs.iter().find(|x| adapter(&x.path) && dir_of(&x.path) == dir_of(&f.path)).map(|x| x.path.clone());
         }
     }
-    out.retain(|g| !g.path.is_empty());
+    let mut missing = missing.into_iter();
+    out.retain(|g| missing.next().is_some_and(|n| n <= 0) && !g.path.is_empty());
     out
 }
 

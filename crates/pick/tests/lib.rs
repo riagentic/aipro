@@ -54,6 +54,8 @@ fn parse_ollama_loaded_vram_cloud_is_remote_only_servable_tasks() {
 #[test]
 fn group_gguf_shards_merge_adapters_attach_drafts_skip() {
     let f = |path: &str, size_b| FileSize { path: path.into(), size_b };
+    let part = [f("/m/x-00001-of-00002.gguf", 3), f("/m/z.gguf", 1)];
+    assert_eq!(group_gguf(&part).iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["z"], "a shard short: not yet");
     let gs = group_gguf(&[
         f("/m/x-00002-of-00002.gguf", 4),
         f("/m/x-00001-of-00002.gguf", 3),
