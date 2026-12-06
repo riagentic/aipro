@@ -43,6 +43,10 @@ async fn fetch(url: &str, dest: &Path, part: &Path, got: Got<'_>) -> Result<(), 
         req = req.header("range", format!("bytes={have}-"));
     }
     let mut res = req.send().await.map_err(|e| e.to_string())?;
+    // past the end (a whole file never renamed, a changed one): the next try starts over
+    if res.status().as_u16() == 416 {
+        let _ = tokio::fs::remove_file(part).await;
+    }
     if !res.status().is_success() {
         return Err(format!("HTTP {} for {url}", res.status().as_u16()));
     }
