@@ -1,9 +1,11 @@
 //! Where the cells meet, outside their methods: each one's handle for the futures and effects
 //! that call it, the pool's facts handed to the broker as calls, the engines' view of the pool,
 //! and the broker as the OpenAI-compatible address uses it.
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use aio::Handle;
+use aio::http::Presence;
 use aio::serde_json::{Value, json};
 use aipro_contract::{Chunk, ModelInfo, Need, Request, Response, TaskId};
 use aipro_engines::BoxFut;
@@ -78,6 +80,20 @@ impl aipro_engines::Pool for EnginesPool {
     fn caps(&self) -> Vec<(String, String)> {
         crate::pool::CAPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+}
+
+/// Whether link `p` closing was its app's last: a restarting app's new link opens before its old
+/// one closes, and one process of an app may go while another stays.
+pub fn last_link(p: &Presence) -> bool {
+    static OPEN: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Mutex::default);
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let n = open.entry(p.user.clone()).or_default();
+    *n = if p.online { *n + 1 } else { n.saturating_sub(1) };
+    let last = *n == 0;
+    if last {
+        open.remove(&p.user);
+    }
+    last
 }
 
 /// [`runs::unheard`] as it drops.

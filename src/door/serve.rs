@@ -236,7 +236,7 @@ pub fn serve(version: &str) -> std::io::Result<()> {
         .users(aio::auth::Users::resolve(|key| io::app_of_key(key).map(|app| (app, "app".into()))))
         // A remote app gone: its leases end, as a local app's do.
         .on_link(|p| {
-            if !p.online && is_remote(&p.user) {
+            if crate::links::last_link(p) && is_remote(&p.user) {
                 let app = p.user.clone();
                 aio::rt().spawn(async move { _ = io::call(Value::Null, "dropApp", json!([app])).await });
             }

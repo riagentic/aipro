@@ -49,7 +49,7 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
         // A caller app went away: its leases end with it (shutting down: every lease ends
         // anyway, and the cell takes no writes).
         .on_link(move |p| {
-            if !p.online
+            if links::last_link(p)
                 && p.user != DOOR
                 && !stop.load(Ordering::Relaxed)
                 && let Some(b) = links::broker()
