@@ -80,6 +80,15 @@ impl aipro_engines::Pool for EnginesPool {
     }
 }
 
+/// [`runs::unheard`] as it drops.
+struct Forget(String);
+
+impl Drop for Forget {
+    fn drop(&mut self) {
+        runs::unheard(&self.0);
+    }
+}
+
 /// The broker as the OpenAI-compatible address calls it: an ask as app `who`, its pieces as
 /// they come.
 pub struct OpenAi;
@@ -95,6 +104,8 @@ impl aipro_io::openai_server::Broker for OpenAi {
         Box::pin(async move {
             let b = broker().ok_or("aipro's broker is not up")?;
             let id = req.id.get_or_insert_with(|| aio::uuid_v4().to_string()).clone();
+            // however it ends, dropped midway too: no listener stays behind
+            let _gone = Forget(id.clone());
             let mut pieces = runs::subscribe(&id);
             let (need, req) = (json!(need), json!(req));
             let mut answer = b.ask(who, need, req, None).map_err(|e| e.why)?;
@@ -107,7 +118,6 @@ impl aipro_io::openai_server::Broker for OpenAi {
             while let Ok(c) = pieces.try_recv() {
                 chunk(c);
             }
-            runs::forget(&id);
             end.map_err(|e| e.why)
         })
     }

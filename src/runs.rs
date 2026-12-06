@@ -209,6 +209,15 @@ pub fn forget(id: &str) {
     kick();
 }
 
+/// Listeners of request `id` gone before it was begun (refused, hung up): its entry goes. One
+/// begun ends by itself.
+pub fn unheard(id: &str) {
+    let mut all = runs();
+    if all.get(id).is_some_and(|r| r.held.is_none()) {
+        all.remove(id);
+    }
+}
+
 /// Every request but the `live` ones ended: what a cut-off call left behind goes. Asked with the
 /// runs held: a request is live in the broker before its input is held, so one that begins
 /// meanwhile is kept.
