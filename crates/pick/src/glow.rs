@@ -1,6 +1,6 @@
-//! The window and tray icon: while aipro works a light runs round the icon's edge (frames:
-//! assets/busy); the tray tooltip always says what runs, what waits and which models are in memory.
-//! Pure: what to send, given what was sent.
+//! The window and tray icon: while aipro works the icon's gear turns and its "AI" stays upright
+//! (frames: assets/busy); the tray tooltip always says what runs, what waits and which models are
+//! in memory. Pure: what to send, given what was sent.
 
 use std::sync::LazyLock;
 
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::events::mode_label;
 use crate::models::{Model, Phase};
 
-pub const FRAMES: [&str; 16] = [
+pub const FRAMES: [&str; 8] = [
     "/assets/busy/00.png",
     "/assets/busy/01.png",
     "/assets/busy/02.png",
@@ -20,14 +20,6 @@ pub const FRAMES: [&str; 16] = [
     "/assets/busy/05.png",
     "/assets/busy/06.png",
     "/assets/busy/07.png",
-    "/assets/busy/08.png",
-    "/assets/busy/09.png",
-    "/assets/busy/10.png",
-    "/assets/busy/11.png",
-    "/assets/busy/12.png",
-    "/assets/busy/13.png",
-    "/assets/busy/14.png",
-    "/assets/busy/15.png",
 ];
 pub const FPS: u8 = 10;
 /// Windows shows this much of a tooltip (aio refuses longer), in UTF-16 units.

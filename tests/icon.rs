@@ -1,5 +1,5 @@
 //! The busy icon (its own test binary: the icon's state is the process's).
-//! While a request runs, a light runs round the window's and the tray's icon;
+//! While a request runs, the icon's gear turns on the window's and the tray's;
 //! the tray's tooltip says what runs, what waits and what is in memory. It
 //! follows the broker (window shown or not); off only at the 5 s look.
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn a_running_request_lights_the_icons_until_the_5s_look_finds_it_idle() {
     let busy = Busy::default();
     let working = Broker { reqs: vec![running("a1", "ollama/mid:8b")], pool: pool.clone(), ..Broker::default() };
     busy.look(&working, false);
-    let on = Showing::Animated { frames: 16, fps: 10 };
+    let on = Showing::Animated { frames: 8, fps: 10 };
     let now = icon_state();
     assert_eq!((now.window, now.tray), (on, on));
     assert_eq!(now.tooltip.as_deref(), Some("aipro — 1 running · 0 queued\nmid:8b · loaded"));

@@ -1,5 +1,5 @@
-//! The busy icon: while aipro works a light runs round the window's and the tray's icon, and the
-//! tray's tooltip says what runs, what waits and which models are in memory. It follows the
+//! The busy icon: while aipro works the gear on the window's and the tray's icon turns ("AI"
+//! upright), and the tray's tooltip says what runs, what waits and which models are in memory. It follows the
 //! broker from the app's process, window shown or not. On as a request starts; off only at the
 //! 5 s look, so back-to-back requests keep one animation running instead of blinking.
 use std::sync::{Arc, Mutex};
@@ -12,8 +12,8 @@ use aipro_pick::glow::{Glow, IconChange, glow_change, glow_of};
 
 use crate::broker::Broker;
 
-/// The busy icon's frames (assets/busy): a light running round the icon's edge.
-const BUSY: [&[u8]; 16] = [
+/// The busy icon's frames (assets/busy): the gear turning, "AI" upright.
+const BUSY: [&[u8]; 8] = [
     include_bytes!("../assets/busy/00.png"),
     include_bytes!("../assets/busy/01.png"),
     include_bytes!("../assets/busy/02.png"),
@@ -22,14 +22,6 @@ const BUSY: [&[u8]; 16] = [
     include_bytes!("../assets/busy/05.png"),
     include_bytes!("../assets/busy/06.png"),
     include_bytes!("../assets/busy/07.png"),
-    include_bytes!("../assets/busy/08.png"),
-    include_bytes!("../assets/busy/09.png"),
-    include_bytes!("../assets/busy/10.png"),
-    include_bytes!("../assets/busy/11.png"),
-    include_bytes!("../assets/busy/12.png"),
-    include_bytes!("../assets/busy/13.png"),
-    include_bytes!("../assets/busy/14.png"),
-    include_bytes!("../assets/busy/15.png"),
 ];
 
 /// Show an icon change: the frames on or off (`Some(vec![])`: the app's own icon), the tooltip.
