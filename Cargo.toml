@@ -26,11 +26,11 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 
-# aio-rs from a checkout beside the app (co-developing it): a clone builds
-# only with that checkout beside it. `ax pin <version>` moves it to a release.
+# aio-rs at a release tag (`ax pin` says which, `ax pin <version>` moves it):
+# a clone builds as it is, and the app runs on the aio-rs it was built on.
 [dependencies]
 # tls: the door to other machines (`aipro --door`) serves over TLS.
-aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["kit", "compat", "server", "tls"] }
+aio = { package = "aio-rs", git = "https://github.com/riagentic/aio-rs", tag = "v0.6.5", features = ["kit", "compat", "server", "tls"] }
 aipro-contract = { path = "crates/contract" }
 aipro-runners = { path = "crates/runners" }
 aipro-media = { path = "crates/media" }
@@ -41,11 +41,11 @@ aipro-engines = { path = "crates/engines" }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 serde = { workspace = true, features = ["rc"] }
 # The tray's routes and the busy icon (aio_shell::desktop).
-aio-shell = { package = "aio-rs-shell", path = "../aio-v2-wt-compat/crates/aio-shell", default-features = false }
+aio-shell = { package = "aio-rs-shell", git = "https://github.com/riagentic/aio-rs", tag = "v0.6.5", default-features = false }
 
 # `aio::testing` for the tests alone: the app's own builds leave it out.
 [dev-dependencies]
-aio = { package = "aio-rs", path = "../aio-v2-wt-compat/crates/aio", features = ["testing"] }
+aio = { package = "aio-rs", git = "https://github.com/riagentic/aio-rs", tag = "v0.6.5", features = ["testing"] }
 
 
 [profile.release]

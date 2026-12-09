@@ -13,7 +13,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "aio-rs-air",
  "aio-rs-config",
@@ -26,6 +27,8 @@ dependencies = [
  "flate2",
  "futures-util",
  "httpdate",
+ "hyper",
+ "hyper-util",
  "js-sys",
  "libc",
  "percent-encoding",
@@ -53,7 +56,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "aio-rs-air-macro",
  "keyboard-types",
@@ -61,7 +65,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air-macro"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -69,18 +74,21 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-config"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "aio-rs-macros",
  "base64 0.23.1",
  "flate2",
  "serde",
  "toml",
+ "zstd",
 ]
 
 [[package]]
 name = "aio-rs-config-macro"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "aio-rs-config",
  "proc-macro2",
@@ -90,7 +98,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-macros"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -99,7 +108,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-shell"
-version = "0.5.0"
+version = "0.6.5"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
 dependencies = [
  "aio-rs",
  "aio-rs-air",
@@ -479,12 +489,12 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
  "fiat-crypto",
  "rustc_version",
@@ -579,9 +589,9 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fiat-crypto"
-version = "0.2.9"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "find-msvc-tools"

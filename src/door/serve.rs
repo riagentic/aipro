@@ -101,7 +101,7 @@ impl Door {
 
     /// aio's `pause` (the Rust name `pause_request`: aio-rs keeps `pause` for `Handle::pause`).
     #[client]
-    #[name = "pause"]
+    #[name("pause")]
     #[mode(parallel)]
     pub async fn pause_request(&mut self, cx: &Cx, id: String, on: bool) -> aio::Result<Value> {
         let me: String = caller(cx);
@@ -131,7 +131,7 @@ impl Door {
     }
 
     #[client]
-    #[name = "addLora"]
+    #[name("addLora")]
     #[mode(parallel)]
     #[long]
     pub async fn add_lora(&mut self, cx: &Cx, source: String) -> aio::Result<Value> {
@@ -144,7 +144,7 @@ impl Door {
     }
 
     #[client]
-    #[name = "removeLora"]
+    #[name("removeLora")]
     #[mode(parallel)]
     pub async fn remove_lora(&mut self, name: String) -> aio::Result<Value> {
         io::call(json!(false), "removeLora", json!([name])).await

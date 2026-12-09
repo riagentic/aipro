@@ -1311,7 +1311,7 @@ impl Broker {
     /// it. false: no live media request `id`, or nothing held. `pause` on the wire, as aio's;
     /// `pause_request` in Rust, where `Handle::pause` has the name.
     #[client]
-    #[name = "pause"]
+    #[name("pause")]
     pub async fn pause_request(&mut self, cx: &Cx, id: String, on: bool) -> aio::Result<bool> {
         if !owns(cx, "pause", &self.reqs, &id)? || !self.reqs.iter().any(|r| live_media(r, &id)) {
             return Ok(false);
