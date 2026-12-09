@@ -10,23 +10,25 @@ use aipro_contract::{Quality, TaskId};
 /// exact summaries, clean spellcheck, labels 6/6 — at ~180 tok/s on one GPU.
 const HY_MT2_30B: &str = "llama/Hy-MT2-30B-A3B-Q4_K_M";
 
-/// Qwen3.8 27B: LiveCodeBench v6 90.3, SWE-bench Pro 61.7; Q4 fits one GPU beside Hy-MT2, Q8 fits both.
-const QWEN38_27B_Q4: &str = "llama/Qwen3.8-27B-UD-Q4_K_XL";
-/// GPQA Diamond 89.2 at Q8 — the best that runs on the GPUs alone.
-const QWEN38_27B_Q8: &str = "llama/Qwen3.8-27B-UD-Q8_K_XL";
-
 /// Qwen3.8-Flash-Next: GPQA Diamond 91.7 — the best of the family, and it needs Strata's GPU + RAM
 /// engine (aipro_runners::strata) to run at speed.
 const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 
+/// Qwen4-35B-A3B on Basalt (`aipro_runners::basalt`, its own NVFP4 pack): one Blackwell card,
+/// every expert on it, int8 cache to 131K, the DFlash 2 drafter — 195 tok/s prose, 596 code
+/// (llama.master, 2026-12-08, this machine). The text default: switch it here, in one place.
+pub const QWEN4_35B: &str = "llama/Qwen4-35B-A3B-NVFP4";
+
 /// Left out: picked by quality and language (speech.say — a voice per language; audio.music — one
 /// engine).
 pub const RECOMMENDED: &[(TaskId, &str)] = &[
-    (TaskId::TextChat, HY_MT2_30B),
+    (TaskId::TextChat, QWEN4_35B),
+    // Translation stays with the model that won the translation suite. Labels too: no eval of
+    // Qwen4 on them yet, and Hy-MT2 got 6/6 small and fast.
     (TaskId::TextTranslate, HY_MT2_30B),
     (TaskId::TextClassify, HY_MT2_30B),
-    (TaskId::TextCode, QWEN38_27B_Q4),
-    (TaskId::TextReason, QWEN38_27B_Q8),
+    (TaskId::TextCode, QWEN4_35B),
+    (TaskId::TextReason, QWEN4_35B),
     // 7/8 on the vision check (cs + en: OCR, receipt, chart, table, UI, count), and fits beside
     // Hy-MT2; gemma-4 26B (7/8) serves quality "best".
     (TaskId::VisionRead, "llama/gemma-3-12b-it-Q8_0"),
@@ -56,13 +58,13 @@ pub const RECOMMENDED: &[(TaskId, &str)] = &[
 /// is picked automatically (`pick`); the user's own choice for the task replaces every profile.
 pub const TIERED: &[(TaskId, Quality, &str)] = &[
     // Coding and reasoning, fastest to best: Hy-MT2 keeps its general skills at ~180 tok/s on one GPU;
-    // Qwen3.8 27B is the coding/reasoning step up; Flash-Next (Strata: GPU + RAM) only where "best" is
-    // asked.
+    // Qwen4-35B-A3B (Basalt, one card) is the default step up; Flash-Next (Strata: GPU + RAM) only
+    // where "best" is asked.
     (TaskId::TextCode, Quality::Low, HY_MT2_30B),
-    (TaskId::TextCode, Quality::Normal, QWEN38_27B_Q4),
+    (TaskId::TextCode, Quality::Normal, QWEN4_35B),
     (TaskId::TextCode, Quality::Best, QWEN38_FLASH_NEXT),
     (TaskId::TextReason, Quality::Low, HY_MT2_30B),
-    (TaskId::TextReason, Quality::Normal, QWEN38_27B_Q8),
+    (TaskId::TextReason, Quality::Normal, QWEN4_35B),
     (TaskId::TextReason, Quality::Best, QWEN38_FLASH_NEXT),
     // 7/8 on the vision check, 0.5–1.2 s an image; Qwen3.8 27B: 5/8.
     (TaskId::VisionRead, Quality::Best, "llama/gemma-4-26B-A4B-it-UD-Q8_K_XL"),
@@ -83,4 +85,19 @@ pub fn defaults(chosen: &BTreeMap<TaskId, String>) -> BTreeMap<TaskId, String> {
     let mut out: BTreeMap<TaskId, String> = RECOMMENDED.iter().map(|&(t, id)| (t, id.into())).collect();
     out.extend(chosen.iter().map(|(t, id)| (*t, id.clone())));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qwen4_is_the_text_default_by_its_basalt_pack_name() {
+        assert_eq!(QWEN4_35B, format!("llama/{}", aipro_runners::basalt::QWEN4));
+        for t in [TaskId::TextChat, TaskId::TextCode, TaskId::TextReason] {
+            assert_eq!(recommended(t), Some(QWEN4_35B), "{t:?}");
+            assert_eq!(tiered(t, Quality::Normal).unwrap_or(QWEN4_35B), QWEN4_35B, "{t:?}");
+        }
+        assert_eq!(recommended(TaskId::TextTranslate), Some(HY_MT2_30B));
+    }
 }

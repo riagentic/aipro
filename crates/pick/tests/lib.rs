@@ -127,6 +127,7 @@ fn pick_the_quality_profiles_for_coding_and_reasoning() {
         llama("Qwen3.8-27B-UD-Q4_K_XL", 18.0),
         llama("Qwen3.8-27B-UD-Q8_K_XL", 31.0),
         llama("Qwen3.8-Flash-Next-UD-Q4_K_XL", 111.0),
+        llama("Qwen4-35B-A3B-NVFP4", 21.5),
     ];
     let c = Ctx {
         vram_total_b: b(48.0),
@@ -135,11 +136,12 @@ fn pick_the_quality_profiles_for_coding_and_reasoning() {
         preferred: defaults(&BTreeMap::new()),
         ..ctx(&ms)
     };
-    // low: Hy-MT2 · normal: Qwen3.8 27B (Q4 coding, Q8 reasoning) · best: Flash-Next
+    // low: Hy-MT2 · normal: Qwen4-35B-A3B (Basalt) · best: Flash-Next
     assert_eq!(got(&pick(&at(task(TaskId::TextCode), Low), &c)), "llama/Hy-MT2-30B-A3B-Q4_K_M (quality)");
-    assert_eq!(got(&pick(&task(TaskId::TextCode), &c)), "llama/Qwen3.8-27B-UD-Q4_K_XL (pinned)");
+    assert_eq!(got(&pick(&task(TaskId::TextCode), &c)), "llama/Qwen4-35B-A3B-NVFP4 (pinned)");
     assert_eq!(got(&pick(&at(task(TaskId::TextCode), Best), &c)), "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL (quality)");
-    assert_eq!(got(&pick(&task(TaskId::TextReason), &c)), "llama/Qwen3.8-27B-UD-Q8_K_XL (pinned)");
+    assert_eq!(got(&pick(&task(TaskId::TextReason), &c)), "llama/Qwen4-35B-A3B-NVFP4 (pinned)");
+    assert_eq!(got(&pick(&task(TaskId::TextChat), &c)), "llama/Qwen4-35B-A3B-NVFP4 (pinned)");
     assert_eq!(got(&pick(&at(task(TaskId::TextReason), Best), &c)), "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL (quality)");
     // the user's own choice replaces every profile
     let mine = Ctx {

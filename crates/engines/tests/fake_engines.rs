@@ -411,7 +411,8 @@ async fn runners(m: &Machine, pool: &FakePool) {
     *pool.gpus.lock().unwrap() = vec![gpu(0), gpu(1)];
     *pool.caps.lock().unwrap() = vec![("0".into(), "8.9".into()), ("1".into(), "12.0".into())];
     let need = LLAMA.info().await.unwrap().1.into_iter().find(|x| x.name == "Inkling-2-Mini-Q4_K_M").unwrap().need_b;
-    assert_eq!(need, Some(aipro_runners::basalt::BASALT_NEED_B));
+    let ink = aipro_runners::basalt::basalt_model("Inkling-2-Mini-Q4_K_M.gguf").unwrap();
+    assert_eq!(need, Some(aipro_runners::basalt::basalt_need_b(ink)));
     assert!(ask_inkling().await.is_ok());
     let call = m.calls().pop().unwrap();
     assert_eq!(
@@ -425,7 +426,13 @@ async fn runners(m: &Machine, pool: &FakePool) {
     *pool.caps.lock().unwrap() = vec![("0".into(), "8.9".into())];
     // Strata: its file, its build; every GPU, hybrid
     let flash = m.models().join("Qwen3.8-Flash-Next-GGUF/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf");
-    let size = gguf(&flash, 256 * MIB);
+    let mut size = gguf(&flash, 256 * MIB);
+    // listed only once every shard is there
+    for n in 2..=4 {
+        let shard = flash.with_file_name(format!("Qwen3.8-Flash-Next-UD-Q4_K_XL-0000{n}-of-00004.gguf"));
+        std::fs::write(&shard, vec![0u8; 1024]).unwrap();
+        size += 1024;
+    }
     let name = "Qwen3.8-Flash-Next-UD-Q4_K_XL";
     let models = LLAMA.info().await.unwrap().1;
     assert_eq!(models.iter().find(|x| x.name == name).unwrap().need_b, Some(strata_need_b(size)));

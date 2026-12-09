@@ -5,8 +5,8 @@
 //! default per task when none can. Binary: adopts a working local build, else downloads the
 //! official release (CUDA on NVIDIA, Vulkan on other GPUs, else CPU).
 //!
-//! The runner per model: Basalt for an official Inkling 2 Mini on a Blackwell card (built, its
-//! pack verified); Strata for the Qwen3.8-Flash-Next files it has kernels for (built); else
+//! The runner per model: Basalt on a Blackwell card (built) for an official Inkling 2 Mini (its
+//! pack verified) and for Basalt's own Qwen4-35B-A3B packs (listed as models of their own); Strata for the Qwen3.8-Flash-Next files it has kernels for (built); else
 //! llama.cpp, its layers placed from the GGUF header, and a load that still runs out of memory
 //! retried smaller (the fit ladder, what worked remembered).
 
@@ -23,7 +23,9 @@ use aipro_media::catalog::{Engine as CatalogEngine, Gpus, llama_assets, total_b}
 use aipro_pick::defaults::recommended;
 use aipro_pick::events::EvKind;
 use aipro_pick::models::{FileSize, Gguf, Model, Phase, RuntimeId, SHARD, Store, group_gguf, tasks_of, vram_need};
-use aipro_runners::basalt::{BASALT_NEED_B, BASALT_PACK, basalt_args, basalt_cards, basalt_model};
+use aipro_runners::basalt::{
+    BasaltModel, basalt_args, basalt_cards, basalt_model, basalt_need_b, basalt_plan, is_basalt_pack,
+};
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
 use aipro_runners::llama_plan::{
@@ -60,10 +62,13 @@ static BUILDS: LazyLock<PathBuf> =
 /// need estimate: Qwen3.8 27B Q4 20.9 GB of 21.2. Every other model 16K: Hy-MT2 at 64K no longer
 /// fits one GPU, gemma-3 12B outgrows its estimate. A Strata model (Flash-Next: the
 /// coding/reasoning "best") gets it too: Strata is tuned to 64K, and its cache is sized for that
-/// ask; a Basalt one (Inkling 2 Mini) holds 64K on one card.
+/// ask; a Basalt one takes its own (`BasaltModel::ctx`).
 fn ctx_for(id: &str, path: &str) -> u64 {
+    if let Some(m) = basalt_model(path) {
+        return m.ctx;
+    }
     let long = [TaskId::TextCode, TaskId::TextReason].into_iter().any(|t| recommended(t) == Some(id));
-    if long || strata_model(path).is_some() || basalt_model(path) { 65_536 } else { 16_384 }
+    if long || strata_model(path).is_some() { 65_536 } else { 16_384 }
 }
 
 // ── runners ───────────────────────────────────────────────────────────
@@ -92,14 +97,51 @@ static BASALT: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("AIPR
     None => BUILDS.join("source-fork-jesdga95_basalt-cuda"),
 });
 
-fn basalt_pack() -> PathBuf {
-    BASALT.join("packs").join(BASALT_PACK)
+/// The pack a Basalt model runs for the listed file at `path`: the build's verified pack, or the
+/// file itself when it is a pack.
+fn basalt_pack(m: &BasaltModel, path: &str) -> PathBuf {
+    m.build_pack.map_or_else(|| PathBuf::from(path), |f| BASALT.join("packs").join(f))
 }
 
-/// Basalt is here, built, with its pack verified.
-async fn basalt_built() -> bool {
-    let ok = PathBuf::from(format!("{}.ok", basalt_pack().display()));
-    exists(BASALT.join("bin/basalt")).await && exists(BASALT.join(".venv/bin/python")).await && exists(ok).await
+/// Basalt is here and built, with the build's pack verified when it runs one.
+async fn basalt_built(m: &BasaltModel) -> bool {
+    let ok = async || match m.build_pack {
+        Some(f) => exists(BASALT.join("packs").join(format!("{f}.ok"))).await,
+        None => true,
+    };
+    exists(BASALT.join("bin/basalt")).await && exists(BASALT.join(".venv/bin/python")).await && ok().await
+}
+
+/// Where Basalt packs are looked for, besides aipro's own store: the Basalt build's packs, and
+/// the folders models are commonly kept in (llama.master's own model folders).
+fn pack_dirs() -> Vec<(PathBuf, u32)> {
+    let home = std::env::home_dir().unwrap_or_else(|| ".".into());
+    vec![
+        (paths::models(), 5),
+        (BASALT.join("packs"), 0),
+        (PathBuf::from("/opt/models"), 2),
+        (home.join("models"), 2),
+        (home.join(".local/share/models"), 2),
+    ]
+}
+
+/// The Basalt packs on disk that are models of their own, once each (by their real path).
+async fn basalt_packs() -> Vec<Gguf> {
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for (dir, depth) in pack_dirs() {
+        for f in files_in(dir, depth, |n| n.ends_with(".basalt")).await {
+            let path = f.path.to_string_lossy().into_owned();
+            let real = tokio::fs::canonicalize(&f.path).await.unwrap_or_else(|_| f.path.clone());
+            if !is_basalt_pack(&path) || !seen.insert(real) {
+                continue;
+            }
+            let name = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let quant = name.rsplit('-').next().unwrap_or("").to_string();
+            out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant });
+        }
+    }
+    out
 }
 
 /// Who serves a model file.
@@ -107,7 +149,7 @@ async fn basalt_built() -> bool {
 enum Runner {
     Llama,
     Strata(StrataModel),
-    Basalt,
+    Basalt(&'static BasaltModel),
 }
 
 impl Runner {
@@ -116,21 +158,23 @@ impl Runner {
         match self {
             Runner::Llama => None,
             Runner::Strata(_) => Some("Strata"),
-            Runner::Basalt => Some("Basalt"),
+            Runner::Basalt(_) => Some("Basalt"),
         }
     }
 }
 
-/// The runner for `path` on a `kind` build: Strata for a file it has kernels for, Basalt for an
-/// official Inkling 2 Mini when a card it is built for (Blackwell) is here — each only when built —
-/// else llama.cpp. `caps`: each NVIDIA card's (index, compute_cap). Pure.
+/// The runner for `path` on a `kind` build: Strata for a file it has kernels for, Basalt for its
+/// models when a card it is built for (Blackwell) is here — each only when built — else
+/// llama.cpp. A Basalt pack is Basalt's whatever llama.cpp build is here (llama.cpp can't read
+/// it: without Basalt it is not listed). `caps`: each NVIDIA card's (index, compute_cap). Pure.
 fn runner(kind: Kind, path: &str, caps: &[(String, String)], strata_built: bool, basalt_built: bool) -> Runner {
-    if kind != Kind::Cuda {
+    let basalt = basalt_model(path).filter(|_| basalt_built && !blackwell(caps).is_empty());
+    if kind != Kind::Cuda && !is_basalt_pack(path) {
         return Runner::Llama;
     }
-    match strata_model(path) {
-        Some(m) if strata_built => Runner::Strata(m),
-        _ if basalt_built && basalt_model(path) && !blackwell(caps).is_empty() => Runner::Basalt,
+    match (strata_model(path), basalt) {
+        (Some(m), _) if strata_built => Runner::Strata(m),
+        (_, Some(m)) => Runner::Basalt(m),
         _ => Runner::Llama,
     }
 }
@@ -145,7 +189,10 @@ fn blackwell(caps: &[(String, String)]) -> Vec<String> {
 async fn runner_of(kind: Kind, path: &str, caps: &[(String, String)]) -> Runner {
     let cuda = kind == Kind::Cuda;
     let strata = cuda && strata_model(path).is_some() && strata_built().await;
-    let basalt = cuda && basalt_model(path) && basalt_built().await;
+    let basalt = match basalt_model(path) {
+        Some(m) if cuda || is_basalt_pack(path) => basalt_built(m).await,
+        _ => false,
+    };
     runner(kind, path, caps, strata, basalt)
 }
 
@@ -324,7 +371,8 @@ static GGUFS: LazyLock<StoreScan<Vec<Gguf>, Scan>> = LazyLock::new(|| {
                 .into_iter()
                 .map(|f| FileSize { path: f.path.to_string_lossy().into_owned(), size_b: f.size_b })
                 .collect();
-            let found = group_gguf(&files);
+            let mut found = group_gguf(&files);
+            found.extend(basalt_packs().await);
             for g in &found {
                 let p = paths::place(Path::new(&g.path)).await;
                 lock(&STORES).insert(g.path.clone(), p);
@@ -335,7 +383,8 @@ static GGUFS: LazyLock<StoreScan<Vec<Gguf>, Scan>> = LazyLock::new(|| {
 });
 
 fn tasks_for(g: &Gguf) -> Vec<Cap> {
-    let caps: &[&str] = if g.mmproj.is_some() { &["vision"] } else { &[] };
+    // a Basalt pack reads images itself (`--vision dynamic`)
+    let caps: &[&str] = if g.mmproj.is_some() || is_basalt_pack(&g.path) { &["vision"] } else { &[] };
     tasks_of(&g.name, caps).into_iter().filter(|t| SERVED.contains(t)).collect()
 }
 
@@ -488,7 +537,7 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
         return Ok(s.clone()); // the load before this one's finished it
     }
     let pool = pool()?;
-    let l = if load.b.kind == Kind::Cuda { layout_for(&load.g).await } else { None };
+    let l = if load.b.kind == Kind::Cuda && !is_basalt_pack(&load.g.path) { layout_for(&load.g).await } else { None };
     let base = ctx_for(&id, &load.g.path).min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
     let r = runner_of(load.b.kind, &load.g.path, &pool.caps()).await;
     // The ladder's memory is llama.cpp's: Strata and Basalt place and size themselves, so a context
@@ -582,7 +631,7 @@ async fn try_start(
     } else {
         Mode::Vram
     });
-    shown.p.mode_detail = hybrid.then(|| if own == Some("Strata") { "Strata: GPU + RAM" } else { "GPU + RAM" }.into());
+    shown.p.mode_detail = hybrid.then(|| own.map_or_else(|| "GPU + RAM".into(), |o| format!("{o}: GPU + RAM")));
     shown.fits_gpu = Some(fits_empty(&load.model, l, fit, adapter_b));
     say(shown);
     let used_at = gpu_used(&srv.gpus);
@@ -620,7 +669,8 @@ async fn try_start(
 }
 
 /// The referee's room for this load. Strata wants every GPU (it fills each to the reserve): idle
-/// models go. Basalt wants one Blackwell card with room for every expert. The referee knows NVIDIA
+/// models go. Basalt wants one Blackwell card: every expert on it, else (Qwen4) GPU + RAM there
+/// (`basalt_plan`, the one decision). The referee knows NVIDIA
 /// memory only: a Vulkan build (AMD, Intel) runs on its GPU unrefereed, a CPU build on none.
 async fn make_room(
     load: &Load,
@@ -631,9 +681,11 @@ async fn make_room(
 ) -> Result<(Room, Turn), String> {
     let (id, in_use) = (load.model.id.as_str(), &load.in_use);
     match r {
-        Runner::Basalt => {
+        Runner::Basalt(m) => {
             let cards = blackwell(&pool()?.caps());
-            ensure_room_on(BASALT_NEED_B, in_use, None, false, None, Some(&cards)).await
+            let plan = |free: &[u64], ram_b: u64| basalt_plan(m, free, ram_b);
+            let planner = Planner { id, plan: &plan };
+            ensure_room_on(basalt_need_b(m), in_use, None, false, Some(&planner), Some(&cards)).await
         }
         Runner::Strata(_) => {
             let usable = {
@@ -689,10 +741,12 @@ async fn spawn(
             proc.start(&launcher, &args, Spawn { cwd: Some(STRATA.clone()), runs: Some(runs), ..Spawn::default() })
                 .await
         }
-        Runner::Basalt => {
+        Runner::Basalt(m) => {
             let gpu = *on.first().ok_or("Basalt: no Blackwell card placed")?;
             let reserve = nvidia().find(|x| x.id == format!("nvidia:{gpu}")).map_or(0, |x| reserve_of(x, &reserves));
-            let args = basalt_args(&basalt_pack().to_string_lossy(), gpu, reserve, port);
+            let hybrid = room.and_then(|r| r.plan.as_ref()).is_some_and(|p| p.hybrid);
+            let pack = basalt_pack(m, &g.path);
+            let args = basalt_args(m, &pack.to_string_lossy(), gpu, reserve, hybrid, port);
             let runs = BASALT.join(".venv/bin/python").to_string_lossy().into_owned();
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
             proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await
@@ -831,13 +885,17 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     };
     let mut models = vec![];
     for g in &on_disk {
-        if !lock(&KNOWN).contains_key(&(g.path.clone(), g.size_b)) {
+        if !is_basalt_pack(&g.path) && !lock(&KNOWN).contains_key(&(g.path.clone(), g.size_b)) {
             let g = g.clone();
             tokio::spawn(async move { layout_for(&g).await }); // read in the background
         }
         let id = format!("llama/{}", g.name);
-        let need_b = match runner_of(kind, &g.path, &caps).await {
-            Runner::Basalt => BASALT_NEED_B,
+        let r = runner_of(kind, &g.path, &caps).await;
+        if is_basalt_pack(&g.path) && !matches!(r, Runner::Basalt(_)) {
+            continue; // only Basalt reads it: not built here, or no Blackwell card
+        }
+        let need_b = match r {
+            Runner::Basalt(m) => basalt_need_b(m),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
             Runner::Strata(_) => strata_need_b(g.size_b),
@@ -998,6 +1056,7 @@ mod tests {
 
     const INKLING: &str = "/m/lmstudio/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q4_K_M.gguf";
     const FLASH: &str = "/m/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf";
+    const QWEN4: &str = "/opt/models/qwen4-35b-a3b/Qwen4-35B-A3B-NVFP4.basalt";
 
     fn caps(c: &[(&str, &str)]) -> Vec<(String, String)> {
         c.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
@@ -1006,7 +1065,8 @@ mod tests {
     #[test]
     fn basalt_only_on_blackwell_built_and_official() {
         let bw = caps(&[("0", "8.9"), ("1", "12.0")]);
-        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, true), Runner::Basalt);
+        let ink = basalt_model(INKLING).unwrap();
+        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, true), Runner::Basalt(ink));
         assert_eq!(blackwell(&bw), ["nvidia:1"], "placed on the Blackwell card only");
         // no Blackwell card (Ada, Hopper, GB10, an old driver's unknown cap): llama.cpp
         for c in [&[("0", "8.9")][..], &[("0", "9.0"), ("1", "12.1")], &[("0", "")], &[]] {
@@ -1029,16 +1089,30 @@ mod tests {
         let q4km = "/m/Qwen3.8-Flash-Next-Q4_K_M-00001-of-00004.gguf";
         assert_eq!(runner(Kind::Cuda, q4km, &any, true, true), Runner::Llama, "no kernels for it");
         assert_eq!(runner(Kind::Cuda, "/m/gemma-3-12b-it-Q8_0.gguf", &any, true, true), Runner::Llama);
-        assert_eq!((Runner::Basalt.own(), Runner::Llama.own()), (Some("Basalt"), None));
+        assert_eq!((Runner::Basalt(basalt_model(INKLING).unwrap()).own(), Runner::Llama.own()), (Some("Basalt"), None));
     }
 
     #[test]
     fn contexts() {
-        assert_eq!(ctx_for("llama/Qwen3.8-27B-UD-Q4_K_XL", "/m/x.gguf"), 65_536);
+        assert_eq!(ctx_for("llama/Qwen3.8-27B-UD-Q4_K_XL", "/m/x.gguf"), 16_384, "no longer the coding default");
         assert_eq!(ctx_for(recommended(TaskId::TextReason).unwrap(), "/m/x.gguf"), 65_536);
         assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384);
         assert_eq!(ctx_for("llama/x", FLASH), 65_536);
         assert_eq!(ctx_for("llama/x", INKLING), 65_536);
+        assert_eq!(ctx_for("llama/x", QWEN4), 131_072, "VRAM only on one card, int8");
+    }
+
+    #[test]
+    fn qwen4_pack_is_basalts_on_any_llama_build_and_only_on_blackwell() {
+        let bw = caps(&[("0", "12.0"), ("1", "12.0")]);
+        let q = basalt_model(QWEN4).unwrap();
+        for k in [Kind::Cuda, Kind::Vulkan, Kind::Cpu] {
+            assert_eq!(runner(k, QWEN4, &bw, true, true), Runner::Basalt(q), "{k:?}");
+        }
+        assert_eq!(runner(Kind::Cuda, QWEN4, &bw, false, false), Runner::Llama, "not built: not listed");
+        assert_eq!(runner(Kind::Cuda, QWEN4, &caps(&[("0", "8.9")]), false, true), Runner::Llama);
+        assert_eq!(basalt_pack(q, QWEN4), PathBuf::from(QWEN4), "the file is the pack");
+        assert!(basalt_pack(basalt_model(INKLING).unwrap(), INKLING).ends_with("packs/Inkling-2-Mini-NVFP4-MX8.basalt"));
     }
 
     #[test]
