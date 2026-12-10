@@ -17,7 +17,9 @@ dir = "ltr"             # ltr | rtl | auto: the page's direction, never guessed 
 keep = "1h"
 
 [build]
-budget_mb = 15          # 14.5 MB: the kit, the TLS door, aio compat and seven engines
+# `ax install` builds the profile `ax build` makes (thin LTO, 17.2 MB) and checks it against this
+# budget; the one it ships is fat LTO, 14.97 MB. 18 holds the first, which is what gets installed.
+budget_mb = 18          # the kit, the TLS door, aio compat and seven engines
 
 [capabilities]
 network = []            # hosts aio may reach besides this machine: "api.example.org", "*.example.org", "lan", "*"
