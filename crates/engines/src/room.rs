@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use aipro_io::probe;
 use aipro_io::proc::{POLICY, Proc};
 use aipro_pick::models::{RuntimeId, parse_ollama};
-use aipro_runners::hw::{GB, Gpu, Hw, RAM_HEAD_B, Reserves, free_of, place_on, roomiest};
+use aipro_runners::hw::{GB, Gpu, Hw, RAM_HEAD_B, Reserves, free_of, place_on, roomiest, usable_of};
 use aipro_runners::llama_plan::Plan;
 use tokio::sync::{Semaphore, oneshot};
 
@@ -238,9 +238,12 @@ fn decide(
     // Freeing idle models only when that can help: all of them together make room on the GPUs,
     // or — for a planned model — they hold the hybrid slot or the GPU room even a hybrid load
     // needs. Else a process that is not aipro's holds the rest, and unloading would only cost
-    // their next load.
-    let helps = most_free.saturating_add(idle.iter().map(|h| h.1).sum()) >= need_b
-        || (planner.is_some() && !slot_busy && (best.is_none() || hybrid.is_some()));
+    // their next load. A single-card load can only reach one card's usable room: memory summed
+    // over the other cards cannot help it, so the holder of a model no card could ever hold stays.
+    let reach =
+        if planner.is_none() && !spread { nv.iter().map(|g| usable_of(g, r)).max().unwrap_or(0) } else { u64::MAX };
+    let after_idle = most_free.saturating_add(idle.iter().map(|h| h.1).sum()).min(reach);
+    let helps = after_idle >= need_b || (planner.is_some() && !slot_busy && (best.is_none() || hybrid.is_some()));
     if !idle.is_empty() && helps {
         return (Step::Free(0), why);
     }
@@ -384,6 +387,24 @@ mod tests {
         let r = Reserves::from([("nvidia:0".to_string(), 2 * GB)]);
         let (_, why) = decide(&nv, &r, 0, 30 * GB, false, None, NONE, None);
         assert!(why.contains("has 2.0 GB free"), "{why}");
+    }
+
+    #[test]
+    fn a_single_card_load_never_unloads_for_room_no_card_could_hold() {
+        // two 24 GB cards, one idle model between them: its memory cannot make either card hold
+        // 30 GB, so it stays loaded instead of being unloaded for nothing on each attempt
+        let nv = [gpu(0, 24, 0), gpu(1, 24, 0)];
+        let idle = [("llama/big".to_string(), 8 * GB)];
+        let (s, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, false, None, &idle, None);
+        assert_eq!(s, Step::Refuse(why));
+        // it can hold it together: spread loads still free what they may gain
+        let nv = [gpu(0, 24, 18), gpu(1, 24, 18)];
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 20 * GB, true, None, &idle, None);
+        assert_eq!(s, Step::Free(0));
+        // and a card that can hold it keeps the idle model's help
+        let nv = [gpu(0, 24, 20), gpu(1, 24, 4)];
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 22 * GB, false, None, &idle, None);
+        assert_eq!(s, Step::Free(0));
     }
 
     #[test]
