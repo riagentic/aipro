@@ -37,8 +37,41 @@ pub struct Planner<'a> {
 }
 
 /// A placement's turn: held until its memory shows on the GPUs, `LOAD_MS` pass, or this is
-/// dropped — the load is done, failed or cancelled. Keep it for the load.
-pub struct Turn(#[allow(dead_code)] oneshot::Sender<()>);
+/// dropped — the load is done, failed or cancelled. Keep it for the load; given the load's
+/// process ([`Turn::holds`]), a dropped turn outlasts it.
+pub struct Turn {
+    ended: Option<oneshot::Sender<()>>,
+    proc: Option<Proc>,
+}
+
+impl Turn {
+    /// The load's process: a turn dropped before the load ends (a cancel, a failure) stays held
+    /// until that process is gone, its GPU memory really free — the next placement measures it
+    /// right instead of finding the room a dying load still holds. `done` when the load ends.
+    pub fn holds(mut self, p: Proc) -> Self {
+        self.proc = Some(p);
+        self
+    }
+
+    /// The load ended: the turn ends with it.
+    pub fn done(mut self) {
+        self.proc = None;
+        self.ended = None;
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let (Some(ended), Some(p)) = (self.ended.take(), self.proc.take()) else { return };
+        // A cancelled or failed load: its half-up server goes (no graceful stop: nothing to
+        // flush), and the turn ends only once it is gone.
+        drop(tokio::spawn(async move {
+            p.stop(Duration::ZERO).await;
+            _ = p.wait().await;
+            drop(ended);
+        }));
+    }
+}
 
 // The model loaded hybrid, if any: a second one would fight it for RAM and the GPUs' last room,
 // so it is refused instead.
@@ -94,7 +127,7 @@ pub async fn ensure_room_on(
             }
         }
     });
-    Ok((room, Turn(tx)))
+    Ok((room, Turn { ended: Some(tx), proc: None }))
 }
 
 /// CUDA index of one NVIDIA GPU with `need_b` free after reserves.
@@ -331,6 +364,7 @@ async fn place(
 mod tests {
     use super::*;
     use aipro_runners::llama_plan::Plan;
+    use std::path::Path;
 
     fn gpu(n: u32, total: u64, used: u64) -> Gpu {
         Gpu {
@@ -473,5 +507,28 @@ mod tests {
         assert_eq!(lock(&HYBRID).as_deref(), Some("llama/h"));
         hybrid_ended("llama/h");
         assert_eq!(*lock(&HYBRID), None);
+    }
+
+    /// A cancelled load's turn: dropped with its load, it must end only once the load's process
+    /// is gone — else the next load measures the memory the dying one still holds as free.
+    #[tokio::test]
+    async fn a_dropped_turn_lasts_until_its_process_is_gone() {
+        let dir = std::env::temp_dir().join(format!("aipro-turn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // a failed run before this one
+        let p = Proc::new("turn", &dir, None);
+        p.start("/bin/sleep", &["300"], aipro_io::proc::Spawn::default()).await.unwrap();
+        let pid = p.pid();
+        let (ended, waited) = oneshot::channel();
+        let turn = Turn { ended: Some(ended), proc: None }.holds(p.clone());
+        drop(turn); // the caller hung up mid-load
+        let over = tokio::time::timeout(Duration::from_secs(10), waited).await;
+        assert!(over.is_ok(), "the turn never ended");
+        let left = Path::new(&format!("/proc/{pid}")).exists();
+        if left {
+            // SAFETY: this test's own process.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+        assert!(!left, "the turn ended before the process was gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

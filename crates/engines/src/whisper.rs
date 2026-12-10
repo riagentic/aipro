@@ -173,7 +173,7 @@ async fn start_server(
     let id = model.id.clone();
     say(Progress::new("load", Some(-1.0), Some("making room".into())));
     let nvidia = POLICY.read().unwrap_or_else(|e| e.into_inner()).hw.gpus.iter().any(|x| x.id.starts_with("nvidia:"));
-    let (gpu, _turn) = match nvidia {
+    let (gpu, turn) = match nvidia {
         true => ensure_room(vram_need(&model) as u64, &in_use, None).await.map(|(g, t)| (g, Some(t)))?,
         false => (String::new(), None),
     };
@@ -182,6 +182,8 @@ async fn start_server(
     static NOT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_.-]").unwrap());
     let name = format!("whisper-{}", NOT_WORD.replace_all(&g.name, "_"));
     let proc = Proc::new(name, paths::run(), Some(NOISE.clone()));
+    // A cancelled load's turn ends when its process is gone (see `Turn::holds`).
+    let turn = turn.map(|t| t.holds(proc.clone()));
     let srv = Arc::new(Srv { proc: proc.clone(), port, ready: AtomicBool::new(false) });
     lock(&SERVERS).insert(id.clone(), srv.clone());
     // a failed or cancelled load leaves no entry (its process goes with the last handle)
@@ -203,6 +205,9 @@ async fn start_server(
         if healthy(port).await {
             srv.ready.store(true, Ordering::SeqCst);
             undo.disarm();
+            if let Some(t) = turn {
+                t.done();
+            }
             return Ok(srv);
         }
         if !proc.running() {

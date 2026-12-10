@@ -179,13 +179,16 @@ async fn stop() {
 async fn load(model: String, need_b: u64, in_use: Vec<String>, say: Say<Progress>) -> Result<(), String> {
     say(Progress::new("start", Some(-1.0), Some("making room".into())));
     stop().await;
-    let (gpu, _turn) = ensure_room(need_b, &in_use, Some(&PROC)).await?;
+    let (gpu, turn) = ensure_room(need_b, &in_use, Some(&PROC)).await?;
+    // A cancelled load's turn ends when the sidecar is gone (see `Turn::holds`).
+    let turn = turn.holds(PROC.clone());
     say(Progress::new("start", None, Some(format!("starting on GPU {gpu}"))));
     start(gpu).await?;
     say(Progress::new("load", None, Some(format!("loading {model}"))));
     let init = json!({ "model": model, "init_llm": true, "lm_model_path": LM });
     api("/v1/init", Some(init), Duration::from_secs(30 * 60)).await?;
     *lock(&LOADED) = Some(model);
+    turn.done();
     Ok(())
 }
 

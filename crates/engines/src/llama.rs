@@ -619,7 +619,7 @@ async fn try_start(
     let mut loading = Loading { id: id.clone(), srv: None, armed: true };
     let adapter_b = size_of(g.mmproj.as_deref()).await; // the vision adapter: on the first GPU
     let room = if b.kind == Kind::Cuda { Some(make_room(load, r, l, fit, adapter_b).await?) } else { None };
-    let (room, _turn): (Option<Room>, Option<Turn>) = room.map_or((None, None), |(r, t)| (Some(r), Some(t)));
+    let (room, turn): (Option<Room>, Option<Turn>) = room.map_or((None, None), |(r, t)| (Some(r), Some(t)));
     let p = room.as_ref().and_then(|r| r.plan.clone());
     let cuda: Vec<&str> = room.iter().flat_map(|r| r.cuda.iter().map(String::as_str)).collect();
     let on: Vec<&str> = match &p {
@@ -631,6 +631,8 @@ async fn try_start(
     static NOISE: LazyLock<Regex> = LazyLock::new(|| Regex::new("GET /health").unwrap());
     static NOT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_.-]").unwrap());
     let proc = Proc::new(format!("llama-{}", NOT_WORD.replace_all(id, "_")), paths::run(), Some(NOISE.clone()));
+    // A cancelled load's turn ends when its process is gone (see `Turn::holds`).
+    let turn = turn.map(|t| t.holds(proc.clone()));
     let srv = Arc::new(Srv {
         proc: proc.clone(),
         port,
@@ -682,6 +684,9 @@ async fn try_start(
             srv.ready.store(true, Ordering::SeqCst);
             lock(&LAST_LOAD).insert(id.clone(), t0.elapsed().as_millis() as u64);
             loading.armed = false;
+            if let Some(t) = turn {
+                t.done();
+            }
             return Ok(Ok(srv));
         }
         if !proc.running() {
