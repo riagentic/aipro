@@ -232,12 +232,20 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     let bin = lock(&BIN).clone().flatten();
     let on_disk = MODELS.get().await?;
     let servers = lock(&SERVERS).clone();
+    // Loaded means the server still runs: one that died after loading is dropped here, and the
+    // next request for it starts a new one.
+    let up = |s: &Arc<Srv>| s.ready.load(Ordering::SeqCst) && s.proc.running();
+    for (id, s) in &servers {
+        if s.ready.load(Ordering::SeqCst) && !s.proc.running() {
+            unregister(id, s);
+        }
+    }
     let model = |name: &str, size_b: u64| Model {
         tasks: vec![Cap::Transcribe],
         size_b,
         need_b: Some(need(size_b)),
         family: "whisper".into(),
-        loaded: servers.get(&format!("whisper/{name}")).is_some_and(|s| s.ready.load(Ordering::SeqCst)),
+        loaded: servers.get(&format!("whisper/{name}")).is_some_and(up),
         ..Model::new(name, RuntimeId::Whisper, true)
     };
     let mut models: Vec<Model> = on_disk
@@ -255,7 +263,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
             models.push(Model { params, quant, download_b, by, ..model(&e.id, e.size_b) });
         }
     }
-    let mut live: Vec<&String> = servers.iter().filter(|s| s.1.ready.load(Ordering::SeqCst)).map(|s| s.0).collect();
+    let mut live: Vec<&String> = servers.iter().filter(|s| up(s.1)).map(|s| s.0).collect();
     live.sort();
     let mut log: Vec<String> = servers.values().flat_map(|s| s.proc.log().into_iter().rev().take(15).rev()).collect();
     let log = log.split_off(log.len().saturating_sub(40));

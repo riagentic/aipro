@@ -296,6 +296,21 @@ async fn whisper(m: &Machine) {
     assert!(bad.starts_with("params beam not accepted"), "{bad}");
     WHISPER.unload("whisper/ggml-small").await;
     assert_eq!(WHISPER.info().await.unwrap().0.loaded, ["whisper/ggml-base", "whisper/ggml-large-v3-turbo"]);
+    // a server that died after loading is not loaded, and its next request starts a new one
+    let base = m.calls_with("args").into_iter().find(|c| c["model"] == "ggml-base.bin").unwrap();
+    unsafe { libc::kill(base["pid"].as_u64().unwrap() as i32, libc::SIGKILL) };
+    let t = Instant::now();
+    while WHISPER.info().await.unwrap().0.loaded.contains(&"whisper/ggml-base".to_string()) {
+        assert!(t.elapsed() < Duration::from_secs(10), "a dead server still counts as loaded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let starts = |m: &Machine| m.calls_with("args").iter().filter(|c| c["model"] == "ggml-base.bin").count();
+    let before = starts(m);
+    assert_eq!(
+        value(ask(&WHISPER, "ggml-base", audio(m, None), json!({})).await.0)["text"].as_str(),
+        Some("Ahoj světe")
+    );
+    assert_eq!(starts(m), before + 1, "the dead server was replaced");
     WHISPER.stop().await;
     assert_eq!(WHISPER.info().await.unwrap().0.state, EngineState::Stopped);
 }
