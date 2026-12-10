@@ -105,6 +105,26 @@ fn door_aipro() {
         }
     }
     aio::shutdown(Duration::from_secs(10));
+    // The stop hook waits for the door it started: it must be gone when the stop returns, not
+    // when aipro's own process ends (the next start would find the port taken).
+    let port: u16 = std::env::var("AIPRO_TEST_DOOR_PORT").unwrap().parse().unwrap();
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the door outlived the stop");
+}
+
+/// A stopped aipro is not still serving: its door goes with it, so the next start finds the port
+/// free. No deno needed (nothing calls the door).
+#[test]
+fn a_stopped_aipro_is_not_still_serving_its_door() {
+    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(aio::paths::short_temp, PathBuf::from);
+    let root = Gone(base.join(format!("aipro-door-stop-{}", std::process::id())));
+    aio::paths::private_dir(&root.0.join("run")).unwrap();
+    std::fs::create_dir_all(root.0.join("home")).unwrap();
+    std::fs::create_dir_all(root.0.join("aipro")).unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let aipro = App::start(&root.0, port);
+    wait("the door", || std::net::TcpStream::connect(("127.0.0.1", port)).is_ok().then_some(()));
+    drop(aipro); // its clean stop: the child says why if its own stop left the door up
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), "the door outlived aipro");
 }
 
 /// The door, as `aipro --door` runs it: started by `door_aipro`'s aipro (which passes it its port).
@@ -297,13 +317,20 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         drop(self.1.take());
-        let ended = (0..200).any(|_| {
+        let mut ended = None;
+        for _ in 0..200 {
             std::thread::sleep(Duration::from_millis(100));
-            self.0.try_wait().is_ok_and(|s| s.is_some())
-        });
-        if !ended {
-            _ = self.0.kill();
-            _ = self.0.wait();
+            if let Some(s) = self.0.try_wait().ok().flatten() {
+                ended = Some(s);
+                break;
+            }
+        }
+        match ended {
+            Some(s) => assert!(s.success(), "aipro ended with {s}"),
+            None => {
+                _ = self.0.kill();
+                _ = self.0.wait();
+            }
         }
     }
 }
