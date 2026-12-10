@@ -299,6 +299,13 @@ async fn fetch_files(e: Entry, dir: PathBuf, got: Say<(u64, u64)>) -> Result<Str
         let dest = dir.join(&f.file);
         if tokio::fs::metadata(&dest).await.ok().map(|m| m.len()) != Some(f.size_b) {
             download(&f.url, &dest, &|n, _| got((done + n, total))).await?;
+            // Bytes that all arrived are not the file the catalog lists: a copy re-uploaded, a
+            // proxy's page. Kept, it would count as here and fail to load every time.
+            let len = tokio::fs::metadata(&dest).await.map_or(0, |m| m.len());
+            if len != f.size_b {
+                let _ = tokio::fs::remove_file(&dest).await;
+                return Err(format!("{}: {len} bytes, not the {} the catalog lists", f.file, f.size_b));
+            }
         }
         done += f.size_b;
     }

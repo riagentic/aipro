@@ -22,7 +22,8 @@ fn body() -> Vec<u8> {
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 /// `/drop`: the first answer breaks off halfway · `/stall`: halfway, then nothing · `/resume`: the
-/// first answer stalls halfway. A range always gets the rest.
+/// first answer stalls halfway. A range always gets the rest. `/wrong`: a whole file of the wrong
+/// size (all of it arrives, it is not the file the catalog lists).
 async fn serve(seen: Seen) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
@@ -51,6 +52,12 @@ async fn serve(seen: Seen) -> String {
                     );
                     c.write_all(head.as_bytes()).await.unwrap();
                     c.write_all(&data[from..]).await.unwrap();
+                    return;
+                }
+                if path == "/wrong" {
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {HALF}\r\nconnection: close\r\n\r\n");
+                    c.write_all(head.as_bytes()).await.unwrap();
+                    c.write_all(&data[..HALF]).await.unwrap();
                     return;
                 }
                 let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {N}\r\nconnection: close\r\n\r\n");
@@ -130,6 +137,12 @@ fn downloads() {
         let path = fetch_entry(&e, &show).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), body());
         assert_eq!(seen.lock().unwrap().last().unwrap().1, Some(format!("bytes={HALF}-")));
+
+        // the server's copy is not the catalog's: refused, and not kept as if it were the model
+        let e = entry("wrong", format!("{at}/wrong"));
+        let err = fetch_entry(&e, &|_, _| {}).await.unwrap_err();
+        assert!(err.contains("not the"), "{err}");
+        assert!(!entry_dir(&e).join("x.bin").exists(), "a file of the wrong size is not the model");
 
         // one download per model: a second caller joins the first; the model dropped, its files go
         let e = entry("stall", format!("{at}/stall"));
