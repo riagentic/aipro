@@ -153,7 +153,15 @@ async fn image_run(ctx: &RunCtx, variant: String) -> Result<Output, String> {
     let out = out_file("colorize", "0.png").await.map_err(|e| e.to_string())?;
     let t0 = Instant::now();
     let cmd = json!({ "cmd": "colorize", "input": ctx.input.image, "output": out });
-    let res = ask(cmd, Duration::from_secs(10 * 60)).await?;
+    let res = match ask(cmd, Duration::from_secs(10 * 60)).await {
+        Ok(v) => v,
+        Err(e) => {
+            // Nothing answered, so the worker is being stopped: its memory is the room the next
+            // request is given, and this one holds it until the process is gone.
+            WORKER.wait().await;
+            return Err(e);
+        }
+    };
     if res["ok"] != true {
         let why = clean(res["error"].as_str().unwrap_or(""));
         return Err(if why.is_empty() { "colorize failed".into() } else { why });
