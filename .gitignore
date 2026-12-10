@@ -10,3 +10,5 @@
 *.p12
 *.jks
 *.keystore
+# `ax` writes this with the build folder plain cargo should share.
+.cargo/local.toml

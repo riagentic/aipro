@@ -1,4 +1,8 @@
 # Cargo's settings for this app's builds.
+# `ax` writes local.toml with the build folder it uses, so plain `cargo` shares it
+# (its absence is fine: a checkout that never ran `ax` builds in its own target/).
+include = [{ path = "local.toml", optional = true }]
+
 [env]
 # SQLite as aio uses it: no FTS3/FTS5, R-tree, dbstat, STAT4, soundex,
 # extension loading, shared cache or deprecated calls (330 KB). An app that
