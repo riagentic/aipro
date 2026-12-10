@@ -170,6 +170,7 @@ fn remote_apps_use_aipro_through_its_door() {
             .arg(format!("--config={}", src.join("../deno.json").display()))
             .arg(root.join("door_caller.ts"))
             .args([src.as_os_str(), url.as_ref(), a.as_ref(), b.as_ref(), shared.as_ref(), out.as_os_str()])
+            .arg(&cert)
             .env("DENO_CERT", &cert)
             .env("DENO_DIR", deno_dir())
             .current_dir(root)
@@ -204,6 +205,8 @@ fn remote_apps_use_aipro_through_its_door() {
     assert_eq!(blob["up"]["size"], 19, "{blob}");
     assert_eq!(step("no blob"), json!({ "status": 404, "body": { "error": "no such file" } }));
     assert_eq!(step("no key"), 401, "no key, no upload");
+    assert_eq!(step("over the cap"), 413, "a body said to be past 4 GiB: refused before it is read");
+    assert_eq!(step("under the cap"), 400, "over aio's 2 MiB default, under the door's 4 GiB: read");
     assert_eq!(step("held"), true);
     let leases = root.join("leases.jsonl");
     wait("its lease", || (read_lines(&leases).last() == Some(&json!(["a@test"]))).then_some(()));

@@ -2,8 +2,8 @@
 // aio's own `peer("https://<host>:<port>", { token })`, as remote apps do. Run by tests/door.rs
 // (`deno run <copy of this> <aio src> <door url> <key a> <key b> <shared key> <out>`, DENO_CERT =
 // the door's root); each step it saw is a JSON line in <out>. Key a is `a@test`'s, key b `b@test`'s (revoked
-// once this says "linked"); its first link closes once <out>.go is there.
-const [src, url, keyA, keyB, shared, out] = Deno.args;
+// once this says "linked"); its first link closes once <out>.go is there. <cert> is that root.
+const [src, url, keyA, keyB, shared, out, cert] = Deno.args;
 const root = src.replaceAll("\\", "/").replace(/^(?!\/)/, "/");
 const { peer } = await import(`file://${root}/server-entry.ts`);
 
@@ -61,6 +61,38 @@ async function run() {
   const anon = await post({ "content-type": "application/json" });
   await anon.body?.cancel();
   say("no key", anon.status);
+  // The door's cap on an uploads' body is checked against the length the client *says*, so no
+  // byte of it need cross the wire: raw HTTP over TLS (fetch would send it), the write side
+  // closed at once. Past 4 GiB (MAX_UPLOAD): 413 before the handler; over aio's 2 MiB default
+  // but under it: the handler gets the bytes (none: an empty body, refused as such).
+  const host = new URL(url).host;
+  const probe = async (said: number) => {
+    const conn = await Deno.connectTls({
+      hostname: "127.0.0.1",
+      port: Number(new URL(url).port),
+      caCerts: [await Deno.readTextFile(cert!)],
+    });
+    const head = [
+      "POST /upload HTTP/1.1",
+      `host: ${host}`,
+      `authorization: Bearer ${keyA}`,
+      "content-type: application/octet-stream",
+      `content-length: ${said}`,
+      "", "",
+    ].join("\r\n");
+    await conn.write(new TextEncoder().encode(head));
+    await conn.closeWrite();
+    let answer = "";
+    for (const buf = new Uint8Array(1024); !answer.includes("\r\n\r\n");) {
+      const n = await conn.read(buf);
+      if (n === null) break;
+      answer += new TextDecoder().decode(buf.subarray(0, n));
+    }
+    conn.close();
+    return Number(answer.split(" ")[1]);
+  };
+  say("over the cap", await probe(4 * 2 ** 30 + 1));
+  say("under the cap", await probe(8 * 2 ** 20));
 
   // A lease held as the app goes: aipro ends it then (dropApp), not at its TTL.
   const g = await p.call("door", "connect", "a@test", { model: MODEL }, "interactive");
