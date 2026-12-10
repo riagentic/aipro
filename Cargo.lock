@@ -13,8 +13,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "aio-rs-air",
  "aio-rs-config",
@@ -56,8 +56,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "aio-rs-air-macro",
  "keyboard-types",
@@ -65,8 +65,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air-macro"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -74,8 +74,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-config"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "aio-rs-macros",
  "base64 0.23.1",
@@ -87,8 +87,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-config-macro"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "aio-rs-config",
  "proc-macro2",
@@ -98,8 +98,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-macros"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -108,8 +108,8 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-shell"
-version = "0.6.5"
-source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.5#91503c9d055e7370ad6422aed043d49e362c1b95"
+version = "0.6.6"
+source = "git+https://github.com/riagentic/aio-rs?tag=v0.6.6#582789b954b0b098db350455c7c6cdc04d755383"
 dependencies = [
  "aio-rs",
  "aio-rs-air",
