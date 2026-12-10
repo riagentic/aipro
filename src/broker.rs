@@ -656,6 +656,10 @@ impl Broker {
             Err(e) => return Err(failed(format!("request: {e}"))),
         };
         let id = req.id.clone().unwrap_or_else(|| cx.id().to_string());
+        if runs::cancelled_before_begin(&id) {
+            // Its caller hung up while its model was being looked up: nothing left to run for.
+            return Err(failed("cancelled"));
+        }
         if self.reqs.iter().any(|r| r.id == id && live(r)) {
             return Err(failed(format!("request {id} is already queued or running: give each request its own id")));
         }
@@ -1382,6 +1386,14 @@ impl Broker {
     #[client]
     pub fn cancel(&mut self, cx: &Cx, id: String) -> aio::Result<bool> {
         if !owns(cx, "cancel", &self.reqs, &id)? {
+            // Aipro's own address (the OpenAI handler, on a client's hang-up) cancels an id no
+            // request has yet: its model was still being looked up (an `hf:` fetch). `begin`
+            // refuses it then; it never runs for nobody. An app or the door (a caller with a
+            // role) naming an id that is not its own has nothing to remember: its next request
+            // may use that id.
+            if cx.role().is_none() && !self.reqs.iter().any(|r| r.id == id) {
+                runs::cancel_before_begin(&id);
+            }
             return Ok(false);
         }
         self.cancelling.insert(id.clone()); // a queued one leaves at its next look

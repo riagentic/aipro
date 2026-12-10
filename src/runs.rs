@@ -1,8 +1,9 @@
 //! Requests in flight, beside the broker's state: what each was asked, its engine run, what it
 //! says while it runs, and the queue's wake-up. The broker's awaited futures use these; its methods
-//! never do. A run's pieces go straight to its caller ([`aio::Parts`]) and to in-process listeners
+//! only to remember a cancel that came before the request began. A run's pieces go straight to its
+//! caller ([`aio::Parts`]) and to in-process listeners
 //! (the OpenAI address); only its progress comes back to the broker, for the panel's row.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -199,6 +200,31 @@ pub fn cancel(id: &str) {
         t.abort();
     }
     kick();
+}
+
+/// Requests cancelled before they began: their caller hung up while its model was looked up (an
+/// `hf:` fetch may take minutes), so no request had begun and nothing could be stopped then.
+/// Bounded, and only until the request begins or that long: a stale one never outlives it.
+static PRE: LazyLock<Mutex<VecDeque<(String, Instant)>>> = LazyLock::new(Mutex::default);
+const PRE_MS: u128 = 30 * 60_000;
+const PRE_KEEP: usize = 256;
+
+/// `id` was cancelled before it began: `begin` refuses it when it comes.
+pub fn cancel_before_begin(id: &str) {
+    let mut pre = PRE.lock().unwrap_or_else(|e| e.into_inner());
+    pre.retain(|(x, at)| x != id && at.elapsed().as_millis() < PRE_MS);
+    if pre.len() >= PRE_KEEP {
+        pre.pop_front();
+    }
+    pre.push_back((id.into(), Instant::now()));
+}
+
+/// Whether `id` was cancelled before it began; forgotten as it is asked (one request, a cancel
+/// is used once), so an id its caller reuses later is a new request.
+pub fn cancelled_before_begin(id: &str) -> bool {
+    let mut pre = PRE.lock().unwrap_or_else(|e| e.into_inner());
+    let at = pre.iter().position(|(x, _)| x == id);
+    at.is_some_and(|i| pre.remove(i).is_some())
 }
 
 /// Request `id` ended: its input, run and listeners go.

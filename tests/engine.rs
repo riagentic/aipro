@@ -280,6 +280,27 @@ async fn cancel_stops_a_running_request_at_once() {
     assert_eq!(fake().running, 0, "the engine stopped computing");
 }
 
+/// A caller that hung up while its model was still being looked up (an `hf:` fetch takes a while):
+/// no request had begun, so nothing could be stopped then. Without remembering that cancel, the
+/// ask went on to load the model and answer nobody.
+#[tokio::test]
+async fn a_hang_up_before_begin_refuses_the_request() {
+    let w = world(vec![model("a", &[Cap::Text], false)]);
+    assert!(!w.broker.cancel("h1".into()).unwrap(), "no request of that id had begun");
+    let req = |id: &str| json!({ "v": 1, "id": id, "input": { "text": "hi" } });
+    let Reply::Declined(d) = ask(&w, "app-a", "music/a", req("h1")).await.unwrap() else {
+        panic!("a request nobody listens to was served");
+    };
+    assert_eq!(d.reason, "cancelled");
+    let (loads, running) = {
+        let f = fake();
+        (f.loads, f.running)
+    };
+    assert_eq!((loads, running), (0, 0), "the engine ran for nobody");
+    // the id is free again: the cancel was for the request that never began
+    assert_eq!(out(ask(&w, "app-a", "music/a", req("h1")).await.unwrap()), json!("HI"));
+}
+
 #[tokio::test]
 async fn alternating_models_load_less_than_fifo_and_every_ask_is_answered() {
     // Two apps, two models, one fits at a time: asked A B A B. FIFO loads four times; aipro serves
