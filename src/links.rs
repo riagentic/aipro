@@ -149,3 +149,29 @@ impl aipro_io::openai_server::Broker for OpenAi {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(user: &str, online: bool) -> Presence {
+        Presence { online, user: user.into(), from: String::new() }
+    }
+
+    /// A restarting app opens its new link before its old one closes, and one app may run two
+    /// processes: only its last close is "last" — else the door drops the app, and the request it
+    /// just started, as it comes back.
+    #[test]
+    fn the_last_link_of_an_app_is_its_last() {
+        assert!(!last_link(&link("a@m", true)));
+        assert!(!last_link(&link("a@m", true)), "a second process of the same app");
+        assert!(!last_link(&link("a@m", false)), "one of the two went");
+        assert!(last_link(&link("a@m", false)));
+        // another app's links are its own
+        assert!(!last_link(&link("b@m", true)));
+        assert!(last_link(&link("b@m", false)), "nothing of a@m's is open");
+        // a fresh link after the last is a restart, not a leftover
+        assert!(!last_link(&link("a@m", true)));
+        assert!(last_link(&link("a@m", false)));
+    }
+}
