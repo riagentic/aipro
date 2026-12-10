@@ -304,6 +304,15 @@ fn hardware_says_models_load_on_a_card_without_a_monitor() {
     ui.click("tab-hardware");
     ui.until_contains("css=.main", "nvidia:0");
     assert!(!ui.text("css=.main").contains("without a monitor first"));
+    // two cards, both driving a monitor: no card is the free one, so no hint either
+    let mut both = seed_pool();
+    let mut second = both.hw.gpus[0].clone();
+    second.id = "nvidia:1".into();
+    both.hw.gpus.push(second);
+    let mut ui = panel(both);
+    ui.click("tab-hardware");
+    ui.until_contains("css=.main", "nvidia:1");
+    assert!(!ui.text("css=.main").contains("without a monitor first"));
 }
 
 #[test]

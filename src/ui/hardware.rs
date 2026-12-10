@@ -32,7 +32,9 @@ pub fn Hardware() -> View {
         Page { title: "Hardware", sub: hw.with(|h| format!("{} · {} threads", h.cpu, h.cores)),
             Group { title: "GPUs",
                 aside: hw.with(|h| {
-                    (h.gpus.len() > 1 && h.gpus.iter().any(|g| g.display)).then(|| {
+                    // a choice, and the monitor's card is not the only one
+                    (h.gpus.len() > 1 && h.gpus.iter().any(|g| g.display) && h.gpus.iter().any(|g| !g.display))
+                        .then(|| {
                         rsx! { span { class: "dim small", "models load on a card without a monitor first" } }
                     })
                 }),
