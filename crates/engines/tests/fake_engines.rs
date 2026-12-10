@@ -247,6 +247,7 @@ fn fake_engines() {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     rt.block_on(async {
         streams_and_shares_one_load(&m).await;
+        a_cut_stream_is_an_error(&m).await;
         context_ladder(&m, &pool).await;
         weights_ladder(&m, &pool).await;
         hung_health_exits(&m).await;
@@ -261,6 +262,16 @@ fn fake_engines() {
         }
     });
     drop(rt);
+}
+
+async fn a_cut_stream_is_an_error(m: &Machine) {
+    gguf(&m.models().join("cut-a.gguf"), 256 * MIB);
+    let (out, seen) = ask(m, "cut-a", &[]).await;
+    let err = out.expect_err("an engine that stopped mid-answer answered");
+    assert!(err.contains("cut short"), "{err}");
+    // the deltas did reach the caller: the fault is telling it that was the whole answer
+    assert_eq!(*seen.text.lock().unwrap(), "Hel");
+    LLAMA.stop().await;
 }
 
 async fn streams_and_shares_one_load(m: &Machine) {

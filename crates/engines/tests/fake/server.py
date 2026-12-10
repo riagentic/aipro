@@ -1,7 +1,8 @@
 """A stand-in for llama-server, Strata's launcher and `basalt serve`: logs how it was started
 (FAKE_LOG), answers /health and a streamed /v1/chat/completions. What it does follows the model's
 file name: oomctx (out of memory above 8K of context), oomw (out of memory once, on the weights),
-hang (/health never answers, exits after 3 s), never (never finishes loading)."""
+cut (the stream stops mid-answer, as a crashed engine's does), hang (/health never answers, exits
+after 3 s), never (never finishes loading)."""
 
 import json
 import os
@@ -82,6 +83,9 @@ class H(BaseHTTPRequestHandler):
             ev = {"choices": [{"delta": {"content": piece}}]}
             self.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
             self.wfile.flush()
+            if "cut" in model:  # the engine dies mid-answer: no usage, no [DONE]
+                self.close_connection = True
+                return
         ev = {"choices": [{"delta": {}}], "usage": {"completion_tokens": 2}}
         self.wfile.write(f"data: {json.dumps(ev)}\n\ndata: [DONE]\n\n".encode())
 

@@ -138,6 +138,9 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
     let mut text = String::new();
     let mut calls: Vec<ToolCall> = vec![];
     let mut shown = 0;
+    // The stream says it ended: `[DONE]`, or a choice's finish. A connection that merely goes
+    // quiet is an engine that died mid-answer, not a short answer.
+    let mut done = false;
     let say = |sp: &Speedo, phase: Option<&str>, rate: Option<f64>| {
         let s = sp.read(now_ms());
         let p = aipro_contract::Progress {
@@ -158,11 +161,15 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
         buf.drain(..end);
         for e in sse_lines(&lines).0 {
             if e == "[DONE]" {
+                done = true;
                 continue;
             }
             let j: Value = serde_json::from_str(e).map_err(|err| format!("{err}: {e}"))?;
             if let Some(why) = stream_error(&j) {
                 return Err(why);
+            }
+            if !j["choices"][0]["finish_reason"].is_null() {
+                done = true;
             }
             let d = &j["choices"][0]["delta"];
             let some = |k: &str| d[k].as_str().is_some_and(|s| !s.is_empty());
@@ -185,6 +192,9 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
         }
     }
     say(&sp, None, Some(0.0));
+    if !done {
+        return Err(format!("the answer was cut short: the engine stopped after {} tokens", sp.total()));
+    }
     let mut message = json!({ "content": text });
     if !calls.is_empty() {
         message["tool_calls"] = json!(calls);
