@@ -143,8 +143,9 @@ pub fn basalt_need_b(m: &BasaltModel) -> u64 {
 }
 
 /// The one placement decision. `room`: each Basalt card's free memory after
-/// its reserve, roomiest first (the referee's order); `ram_b`: free RAM.
-/// - the roomiest card holds every expert and the whole cache: there, alone
+/// its reserve, a GPU without a monitor first and the roomiest first within
+/// each (the referee's order); `ram_b`: free RAM.
+/// - the first card holds every expert and the whole cache: there, alone
 ///   (a split is slower, see the module doc), with no RAM copy of the experts;
 /// - else, for a model measured so, GPU + RAM on that card: Basalt keeps a
 ///   RAM copy and computes the experts that do not fit from it (`hybrid`);

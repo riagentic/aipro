@@ -228,10 +228,17 @@ fn capability_and_models() {
 
 #[test]
 fn loras_and_tokens() {
-    rt::<Vec<LoraFile>>(
+    let l = rt::<Vec<LoraFile>>(
         r#"[{"name":"pony.safetensors","sizeB":228456789,"family":"sdxl","label":"SDXL / Pony","title":"Pony style","role":"image","models":["sdxl"]},{"name":"fast.safetensors","sizeB":1,"family":null,"label":"","title":"","role":"video","models":[],"steps":8}]"#,
     );
-    rt::<TokenCount>(r#"{"count":12,"limit":0}"#);
+    assert_eq!(
+        (l[0].name.as_str(), l[0].family.as_deref(), l[0].role),
+        ("pony.safetensors", Some("sdxl"), LoraRole::Image)
+    );
+    assert_eq!((l[0].size_b, l[0].models.as_slice(), l[0].steps), (228456789, &["sdxl".to_string()][..], None));
+    assert_eq!((l[1].family.as_deref(), l[1].role, l[1].steps), (None, LoraRole::Video, Some(8)));
+    let t = rt::<TokenCount>(r#"{"count":12,"limit":0}"#);
+    assert_eq!((t.count, t.limit), (12, 0));
 }
 
 #[test]

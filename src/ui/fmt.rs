@@ -98,7 +98,8 @@ pub fn task_label(t: Option<Task>) -> String {
     t.map_or_else(|| "—".into(), task_name)
 }
 
-/// A GPU's name; 🖥️ = a monitor is connected (aipro keeps its reserve free).
+/// A GPU's name; 🖥️ = a monitor is connected (models load on another card first, and aipro
+/// keeps this one's reserve free).
 pub fn gpu_name(g: &Gpu) -> String {
     if g.display { format!("{} 🖥️", g.name) } else { g.name.clone() }
 }

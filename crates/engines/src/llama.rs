@@ -428,7 +428,8 @@ fn read_layout(g: &Gguf) -> Option<Layout> {
 
 /// First shard and the size of all → layout (None: unreadable); read once per size: shards still
 /// arriving, or a replaced file, are read again.
-static KNOWN: LazyLock<Mutex<HashMap<(String, u64), Option<Arc<Layout>>>>> = LazyLock::new(Mutex::default);
+type Known = HashMap<(String, u64), Option<Arc<Layout>>>;
+static KNOWN: LazyLock<Mutex<Known>> = LazyLock::new(Mutex::default);
 static LAYOUTS: Flights<Option<Arc<Layout>>, ()> = Flights::new();
 
 async fn layout_for(g: &Gguf) -> Option<Arc<Layout>> {
@@ -1112,7 +1113,9 @@ mod tests {
         assert_eq!(runner(Kind::Cuda, QWEN4, &bw, false, false), Runner::Llama, "not built: not listed");
         assert_eq!(runner(Kind::Cuda, QWEN4, &caps(&[("0", "8.9")]), false, true), Runner::Llama);
         assert_eq!(basalt_pack(q, QWEN4), PathBuf::from(QWEN4), "the file is the pack");
-        assert!(basalt_pack(basalt_model(INKLING).unwrap(), INKLING).ends_with("packs/Inkling-2-Mini-NVFP4-MX8.basalt"));
+        assert!(
+            basalt_pack(basalt_model(INKLING).unwrap(), INKLING).ends_with("packs/Inkling-2-Mini-NVFP4-MX8.basalt")
+        );
     }
 
     #[test]

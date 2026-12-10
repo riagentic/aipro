@@ -5,7 +5,7 @@ picks, downloads, loads and shares the model, and answers with a result or a
 clear refusal. Your app keeps its own pipeline, prompts and output handling.
 
 - Local by default. Paid cloud AI only when you ask (`paid: true`).
-- Never overcommits the GPU: a GPU with a monitor keeps 4 GB free (Settings).
+- Never overcommits the GPU: a GPU with a monitor keeps 4 GB free (Settings), and aipro loads on a GPU without a monitor first.
 - Works alone. Reuses Ollama, LM Studio and llama.cpp models when present;
   downloads what is missing into ~/.aipro/models.
 

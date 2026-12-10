@@ -290,6 +290,23 @@ fn every_tab_renders() {
 }
 
 #[test]
+fn hardware_says_models_load_on_a_card_without_a_monitor() {
+    let mut p = seed_pool();
+    let mut second = p.hw.gpus[0].clone();
+    second.id = "nvidia:1".into();
+    second.display = false;
+    p.hw.gpus.push(second);
+    let mut ui = panel(p);
+    ui.click("tab-hardware");
+    ui.until_contains("css=.main", "models load on a card without a monitor first");
+    // one card: nothing to choose, no hint
+    let mut ui = panel(seed_pool());
+    ui.click("tab-hardware");
+    ui.until_contains("css=.main", "nvidia:0");
+    assert!(!ui.text("css=.main").contains("without a monitor first"));
+}
+
+#[test]
 fn apps_reorder_pause_and_solo_call_the_broker() {
     let now = epoch_ms();
     let b = Broker { apps: BTreeMap::from([app("app-a", 1, now), app("app-b", 2, now)]), ..Broker::default() };

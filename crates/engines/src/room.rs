@@ -31,7 +31,8 @@ pub struct Room {
 /// RAM — one such model at a time.
 pub struct Planner<'a> {
     pub id: &'a str,
-    /// `room`: free GPU memory after reserves, roomiest card first; then free RAM.
+    /// `room`: free GPU memory after reserves, a GPU without a monitor first and the roomiest
+    /// first within each kind; then free RAM.
     pub plan: &'a (dyn Fn(&[u64], u64) -> Option<Plan> + Sync),
 }
 
@@ -178,12 +179,32 @@ fn decide(
     idle: &[(String, u64)],
     hybrid: Option<&str>,
 ) -> (Step, String) {
-    let mut by_room: Vec<usize> = (0..nv.len()).collect();
-    by_room.sort_by_key(|&i| std::cmp::Reverse(free_of(&nv[i], r)));
-    let room: Vec<u64> = by_room.iter().map(|&i| free_of(&nv[i], r)).collect();
-    let planned = planner.and_then(|p| (p.plan)(&room, ram_free_b.saturating_sub(RAM_HEAD_B)));
+    // A GPU without a monitor goes first: heavy compute on the display one makes the desktop and
+    // games stutter. The roomiest first within each kind, so a split fills the headless cards
+    // before it touches the monitor's.
+    let mut order: Vec<usize> = (0..nv.len()).collect();
+    order.sort_by_key(|&i| (nv[i].display, std::cmp::Reverse(free_of(&nv[i], r))));
+    let ram = ram_free_b.saturating_sub(RAM_HEAD_B);
+    let planned_on = |ids: &[usize]| -> Option<Plan> {
+        let room: Vec<u64> = ids.iter().map(|&i| free_of(&nv[i], r)).collect();
+        planner.and_then(|p| (p.plan)(&room, ram))
+    };
+    // All in VRAM wins over a part in RAM; one card beats a split (a split's cross-GPU copies
+    // cost speed); a monitor's GPU only when nothing else holds the model. Else the hybrid plan,
+    // over every card first (the most in VRAM), one card as its last chance.
+    let best = if planner.is_some() {
+        let whole = |p: &Plan| !p.hybrid;
+        order
+            .iter()
+            .find_map(|&i| planned_on(&[i]).filter(whole).map(|p| (vec![i], p)))
+            .or_else(|| planned_on(&order).filter(whole).map(|p| (order.clone(), p)))
+            .or_else(|| planned_on(&order).map(|p| (order.clone(), p)))
+            .or_else(|| order.iter().find_map(|&i| planned_on(&[i]).map(|p| (vec![i], p))))
+    } else {
+        None
+    };
     let hw = Hw { gpus: nv.to_vec(), ..aipro_runners::hw::NO_HW };
-    let best =
+    let most_free =
         if spread { nv.iter().map(|g| free_of(g, r)).sum() } else { roomiest(&hw, r).map_or(0, |g| free_of(g, r)) };
     // the hybrid model is serving: it stays
     let slot_busy = hybrid.is_some_and(|h| !idle.iter().any(|x| x.0 == h));
@@ -191,18 +212,22 @@ fn decide(
         "busy: needs {} of GPU memory; {} {} free after reserves{}",
         gb(need_b),
         if spread { "the GPUs have" } else { "the roomiest GPU has" },
-        gb(best),
+        gb(most_free),
         match (planner, hybrid) {
             (None, _) => String::new(),
-            (Some(_), Some(h)) if planned.is_some() || slot_busy => {
+            (Some(_), Some(h)) if best.is_some() || slot_busy => {
                 format!(" — {h} already runs hybrid{}", if slot_busy { " and is busy" } else { "" })
             }
-            (Some(p), _) if (p.plan)(&room, u64::MAX).is_some() => " and RAM cannot hold the rest".into(),
+            (Some(p), _)
+                if (p.plan)(&order.iter().map(|&i| free_of(&nv[i], r)).collect::<Vec<_>>(), u64::MAX).is_some() =>
+            {
+                " and RAM cannot hold the rest".into()
+            }
             (Some(_), _) => ", too little even with most of it in RAM".into(),
         }
     );
-    if let Some(p) = planned.as_ref().filter(|p| !p.hybrid) {
-        return (Step::Go { on: by_room, plan: Some(p.clone()), hybrid: false }, why);
+    if let Some((on, p)) = best.as_ref().filter(|(_, p)| !p.hybrid) {
+        return (Step::Go { on: on.clone(), plan: Some(p.clone()), hybrid: false }, why);
     }
     if planner.is_none()
         && let Some(on) = place_on(&hw, r, need_b, spread)
@@ -214,13 +239,13 @@ fn decide(
     // or — for a planned model — they hold the hybrid slot or the GPU room even a hybrid load
     // needs. Else a process that is not aipro's holds the rest, and unloading would only cost
     // their next load.
-    let helps = best.saturating_add(idle.iter().map(|h| h.1).sum()) >= need_b
-        || (planner.is_some() && !slot_busy && (planned.is_none() || hybrid.is_some()));
+    let helps = most_free.saturating_add(idle.iter().map(|h| h.1).sum()) >= need_b
+        || (planner.is_some() && !slot_busy && (best.is_none() || hybrid.is_some()));
     if !idle.is_empty() && helps {
         return (Step::Free(0), why);
     }
-    match planned {
-        Some(p) if hybrid.is_none() => (Step::Go { on: by_room, plan: Some(p), hybrid: true }, why),
+    match best {
+        Some((on, p)) if hybrid.is_none() => (Step::Go { on, plan: Some(p), hybrid: true }, why),
         _ => (Step::Refuse(why.clone()), why),
     }
 }
@@ -308,6 +333,11 @@ mod tests {
         }
     }
 
+    /// The card a monitor is on (it keeps 4 GB free by default).
+    fn screen(n: u32, total: u64, used: u64) -> Gpu {
+        Gpu { display: true, ..gpu(n, total, used) }
+    }
+
     fn plan(hybrid: bool) -> Plan {
         Plan { ngl: 1, n_cpu_moe: 0, split: vec![1], vram_b: vec![GB], ram_b: 0, hybrid }
     }
@@ -325,6 +355,22 @@ mod tests {
     }
 
     #[test]
+    fn a_gpu_without_a_monitor_goes_first_and_one_card_when_it_holds_the_model() {
+        // the headless card is the smaller one, but it holds the model: there alone
+        let nv = [screen(0, 24, 4), gpu(1, 24, 12)];
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, true, None, NONE, None);
+        assert_eq!(s, Step::Go { on: vec![1], plan: None, hybrid: false });
+        // only the display card holds it: one card, not a split
+        let nv = [screen(0, 24, 0), gpu(1, 24, 20)];
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 18 * GB, true, None, NONE, None);
+        assert_eq!(s, Step::Go { on: vec![0], plan: None, hybrid: false });
+        // two cards are needed: the display one only adds what the other cannot hold
+        let nv = [screen(0, 32, 4), gpu(1, 24, 16)];
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 30 * GB, true, None, NONE, None);
+        assert!(matches!(s, Step::Go { ref on, .. } if on == &[1, 0]), "{s:?}");
+    }
+
+    #[test]
     fn frees_idle_only_when_that_helps() {
         let nv = [gpu(0, 24, 20)];
         let idle = [("llama/big".to_string(), 12 * GB), ("llama/small".to_string(), 2 * GB)];
@@ -338,6 +384,22 @@ mod tests {
         let r = Reserves::from([("nvidia:0".to_string(), 2 * GB)]);
         let (_, why) = decide(&nv, &r, 0, 30 * GB, false, None, NONE, None);
         assert!(why.contains("has 2.0 GB free"), "{why}");
+    }
+
+    #[test]
+    fn planned_models_take_a_card_without_a_monitor_first_and_one_card_when_it_holds_them() {
+        // both cards hold it whole: the smaller, headless one goes alone
+        let whole = |_: &[u64], _: u64| Some(plan(false));
+        let p = Planner { id: "llama/a", plan: &whole };
+        let nv = [screen(0, 32, 4), gpu(1, 24, 4)];
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 10 * GB, true, Some(&p), NONE, None);
+        assert_eq!(s, Step::Go { on: vec![1], plan: Some(plan(false)), hybrid: false });
+        // only the display card holds it: there, whole — not split with the headless one
+        let one_card = |room: &[u64], _: u64| (room.len() == 1 && room[0] >= 18 * GB).then(|| plan(false));
+        let p = Planner { id: "llama/a", plan: &one_card };
+        let nv = [screen(0, 24, 0), gpu(1, 24, 20)];
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 18 * GB, true, Some(&p), NONE, None);
+        assert_eq!(s, Step::Go { on: vec![0], plan: Some(plan(false)), hybrid: false });
     }
 
     #[test]

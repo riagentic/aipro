@@ -96,10 +96,13 @@ pub const SPLIT_B: u64 = GB / 2;
 /// The GPUs a model of `need_b` goes on: one alone when it fits — a GPU
 /// without a monitor first (heavy compute on the display GPU makes the
 /// desktop and games stutter), else the roomiest; else, when it may
-/// `spread`, the fewest roomiest that hold it together. None: no room.
+/// `spread`, the fewest that hold it together, a monitor's GPU last. None:
+/// no room.
 pub fn place_on<'a>(hw: &'a Hw, r: &Reserves, need_b: u64, spread: bool) -> Option<Vec<&'a Gpu>> {
+    // A monitor's GPU goes last: heavy compute on it makes the desktop stutter. The roomiest
+    // first within each kind.
     let mut by: Vec<&Gpu> = hw.gpus.iter().filter(|g| free_of(g, r) > 0).collect();
-    by.sort_by_key(|g| Reverse(free_of(g, r)));
+    by.sort_by_key(|g| (g.display, Reverse(free_of(g, r))));
     if let Some(one) = by.iter().filter(|g| free_of(g, r) >= need_b).min_by_key(|g| g.display) {
         return Some(vec![one]);
     }
@@ -317,8 +320,17 @@ mod tests {
     fn place_on_a_gpu_without_a_monitor_first_when_it_fits() {
         // the display GPU has more room, but the other one holds the model
         assert_eq!(on(vec![gpu(0, 24.0, true), gpu(1, 12.0, false)], 10.0, false), ids(&["nvidia:1"]));
+        // the roomiest of the cards without a monitor
+        assert_eq!(
+            on(vec![gpu(0, 24.0, true), gpu(1, 12.0, false), gpu(2, 20.0, false)], 10.0, false),
+            ids(&["nvidia:2"])
+        );
         // only the display GPU fits: it is used
         assert_eq!(on(vec![gpu(0, 24.0, true), gpu(1, 8.0, false)], 10.0, false), ids(&["nvidia:0"]));
+        // two cards are needed: the display one only adds what the other cannot hold
+        assert_eq!(on(vec![gpu(0, 24.0, true), gpu(1, 12.0, false)], 30.0, true), ids(&["nvidia:1", "nvidia:0"]));
+        // the display GPU alone holds it: one card beats a split, even for the display GPU
+        assert_eq!(on(vec![gpu(0, 24.0, true), gpu(1, 8.0, false)], 18.0, true), ids(&["nvidia:0"]));
     }
 
     const MB: u64 = 1 << 20;

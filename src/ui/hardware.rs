@@ -31,6 +31,11 @@ pub fn Hardware() -> View {
     rsx! {
         Page { title: "Hardware", sub: hw.with(|h| format!("{} · {} threads", h.cpu, h.cores)),
             Group { title: "GPUs",
+                aside: hw.with(|h| {
+                    (h.gpus.len() > 1 && h.gpus.iter().any(|g| g.display)).then(|| {
+                        rsx! { span { class: "dim small", "models load on a card without a monitor first" } }
+                    })
+                }),
                 if hw.with(|h| h.gpus.is_empty()) {
                     div { class: "row dim", "No GPU found — models run on the CPU." }
                 } else {

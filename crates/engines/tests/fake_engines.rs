@@ -253,6 +253,7 @@ fn fake_engines() {
         cancelled_load_leaves_nothing(&m).await;
         makes_room(&m).await;
         runners(&m, &pool).await;
+        a_gpu_without_a_monitor_goes_first(&m, &pool).await;
         LLAMA.stop().await;
         assert!(loaded().await.is_empty());
         for c in m.calls() {
@@ -447,4 +448,28 @@ async fn runners(m: &Machine, pool: &FakePool) {
     let progress = seen.progress.lock().unwrap().clone();
     assert!(progress.iter().any(|p| p.p.mode_detail.as_deref() == Some("Strata: GPU + RAM")));
     LLAMA.stop().await;
+}
+
+/// Two cards, the first driving a monitor: a model that one card holds goes on the other one,
+/// and only a full headless card sends it to the monitor's.
+async fn a_gpu_without_a_monitor_goes_first(m: &Machine, pool: &FakePool) {
+    gguf(&m.models().join("headless.gguf"), 256 * MIB);
+    *pool.gpus.lock().unwrap() = vec![Gpu { display: true, ..gpu(0) }, gpu(1)];
+    let (out, seen) = ask(m, "headless", &[]).await;
+    assert!(out.is_ok(), "{out:?}");
+    let progress = seen.progress.lock().unwrap().clone();
+    assert!(progress.iter().any(|p| p.p.note.as_deref() == Some("loading headless on GPU 1")), "{progress:?}");
+    let call = m.calls_of("headless.gguf")[0].clone();
+    assert_eq!((arg(&call, "-dev"), arg(&call, "-fit")), ("CUDA1", "off"), "the card without a monitor");
+    let models = LLAMA.info().await.unwrap().1;
+    let loaded = models.iter().find(|x| x.id == "llama/headless").unwrap();
+    assert_eq!(loaded.gpus.as_deref(), Some(&["nvidia:1".to_string()][..]));
+    LLAMA.stop().await;
+    // the headless card is taken: the display card serves, alone
+    pool.gpus.lock().unwrap()[1].used_b = 23 * GB;
+    let (out, _) = ask(m, "headless", &[]).await;
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(arg(m.calls_of("headless.gguf").last().unwrap(), "-dev"), "CUDA0");
+    LLAMA.stop().await;
+    *pool.gpus.lock().unwrap() = vec![gpu(0)];
 }

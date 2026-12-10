@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 
 use aipro_runners::cpu::{Cpu, EnginesCpus, cpu_list, engines_cpus};
-use aipro_runners::hw::{Hw, NO_HW, Reserves, roomiest};
+use aipro_runners::hw::{Hw, NO_HW, Reserves, place_on};
 use regex::Regex;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, Command};
@@ -542,8 +542,9 @@ pub struct Policy {
 
 pub static POLICY: RwLock<Policy> = RwLock::new(Policy { hw: NO_HW, reserves: Reserves::new() });
 
-/// CUDA index of the NVIDIA GPU with the most room after its reserve
-/// ("" = none has room: let the engine fall back to CPU offload).
+/// CUDA index of the NVIDIA GPU aipro would take first: one without a monitor
+/// when it has room, else the roomiest ("" = none has room: let the engine fall
+/// back to CPU offload).
 pub fn place_gpu() -> String {
     let p = POLICY.read().unwrap_or_else(|e| e.into_inner());
     gpu_for(&p.hw, &p.reserves)
@@ -552,7 +553,10 @@ pub fn place_gpu() -> String {
 /// `place_gpu` over a given policy. Pure.
 pub fn gpu_for(hw: &Hw, reserves: &Reserves) -> String {
     let nv = Hw { gpus: hw.gpus.iter().filter(|g| g.id.starts_with("nvidia:")).cloned().collect(), ..hw.clone() };
-    roomiest(&nv, reserves).map(|g| g.id["nvidia:".len()..].to_string()).unwrap_or_default()
+    // need 0: any card with room; the display GPU only when no other has any
+    place_on(&nv, reserves, 0, false)
+        .and_then(|on| on.first().map(|g| g.id["nvidia:".len()..].to_string()))
+        .unwrap_or_default()
 }
 
 /// Total bytes under a directory (cached: weights don't change under us).
@@ -640,18 +644,28 @@ mod tests {
     }
 
     #[test]
-    fn gpu_for_picks_roomiest_nvidia() {
-        let g = |id: &str, total: u64, used: u64| Gpu {
+    fn gpu_for_picks_nvidia_roomiest_without_a_monitor() {
+        let g = |id: &str, total: u64, used: u64, display: bool| Gpu {
             id: id.into(),
             name: String::new(),
             total_b: total,
             used_b: used,
             util: 0.0,
-            display: false,
+            display,
             procs: None,
         };
-        let hw = Hw { gpus: vec![g("amd:card0", 100, 0), g("nvidia:0", 10, 5), g("nvidia:1", 20, 5)], ..NO_HW };
+        let hw = Hw {
+            gpus: vec![g("amd:card0", 100, 0, false), g("nvidia:0", 10, 5, false), g("nvidia:1", 20, 5, false)],
+            ..NO_HW
+        };
         assert_eq!(gpu_for(&hw, &Reserves::new()), "1");
+        // the display GPU is roomier, but the one without a monitor goes first
+        let gb = |n: u64| n << 30;
+        let hw = Hw { gpus: vec![g("nvidia:0", gb(32), 0, true), g("nvidia:1", gb(24), gb(10), false)], ..NO_HW };
+        assert_eq!(gpu_for(&hw, &Reserves::new()), "1");
+        // only the display GPU has room: it is used
+        let hw = Hw { gpus: vec![g("nvidia:0", gb(32), 0, true), g("nvidia:1", gb(4), gb(4), false)], ..NO_HW };
+        assert_eq!(gpu_for(&hw, &Reserves::new()), "0");
         assert_eq!(gpu_for(&NO_HW, &Reserves::new()), "");
     }
 
