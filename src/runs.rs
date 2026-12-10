@@ -258,3 +258,39 @@ pub fn keep_only(live: impl FnOnce() -> Vec<String>) {
         keep
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn held(id: &str) -> Held {
+        Held { id: id.into(), input: Input::default(), params: BTreeMap::new() }
+    }
+
+    /// The sweep reads `live` while it holds the runs, so a request the broker began afterwards is
+    /// not in `live`: it is recognized by its input not being held yet. One that is held and not
+    /// live is a cut-off call's leftover, and its work stops.
+    #[tokio::test]
+    async fn the_sweep_stops_a_leftover_and_spares_a_request_that_began_meanwhile() {
+        let _ = subscribe("new"); // an OpenAI caller's subscription, before its `begin`
+        hold(held("live"));
+        hold(held("gone"));
+        let went = Arc::new(AtomicBool::new(false));
+        let w = went.clone();
+        let t = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            w.store(true, Ordering::SeqCst);
+        });
+        runs().get_mut("gone").unwrap().task = Some(t.abort_handle());
+        keep_only(|| vec!["live".into()]);
+        let left: BTreeSet<String> = runs().keys().cloned().collect();
+        let want: BTreeSet<String> = ["live", "new"].map(String::from).into();
+        assert_eq!(left, want, "a request that began meanwhile was cut off");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!went.load(Ordering::SeqCst), "a leftover run's work went on");
+        forget("live");
+        runs().remove("new");
+    }
+}

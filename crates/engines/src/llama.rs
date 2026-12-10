@@ -1215,6 +1215,46 @@ mod tests {
         assert_eq!(w.last().unwrap().extra_b, MAX_TRIES as u64 * 2 * GB);
     }
 
+    /// A model still downloading has a half-written shard: no layout yet. The cache is keyed by the
+    /// size, so the finished file is read — and what one size gave is kept, not read again.
+    #[test]
+    fn a_layout_is_read_once_per_size() {
+        struct Dir(std::path::PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = Dir(std::env::temp_dir().join(format!(
+            "aipro-layout-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("half.gguf");
+        std::fs::write(&path, b"GGUF").unwrap(); // the header, cut short by the write so far
+        let g = |size_b: u64| Gguf {
+            name: "half".into(),
+            path: path.to_string_lossy().into_owned(),
+            size_b,
+            mmproj: None,
+            quant: String::new(),
+        };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert_eq!(rt.block_on(layout_for(&g(4))), None, "a shard that ends mid-header has no layout");
+        // the download finished: a whole GGUF (version 3, no metadata, no tensors)
+        let mut ok = b"GGUF\x03\x00\x00\x00".to_vec();
+        ok.extend([0; 16]);
+        std::fs::write(&path, &ok).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        assert_eq!(size as usize, ok.len());
+        assert!(rt.block_on(layout_for(&g(size))).is_some(), "the finished shard is read, not the cached failure");
+        // ...and kept: the same path and size answers again, though the file is gone
+        std::fs::remove_file(&path).unwrap();
+        assert!(rt.block_on(layout_for(&g(size))).is_some(), "a kept layout is read again from a file that has gone");
+    }
+
     #[test]
     fn rss_of_this_process() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

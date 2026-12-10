@@ -396,3 +396,30 @@ async fn a_streamed_ask_commits_its_row_at_most_every_2_s() {
         assert!(events <= 3 + (ms / 2_000) as usize + 1, "{events} events");
     }
 }
+
+/// A request held behind another model is told why while it waits: the queue piece goes to a
+/// listener that subscribed before it asked — the OpenAI address asks with no parts sink of its
+/// own, so `runs::tell` is its only stream — and the run's own pieces follow it.
+#[tokio::test]
+async fn a_waiting_ask_tells_its_listener_why_it_waits() {
+    let w = world(vec![model("a", &[Cap::Text], true), model("b", &[Cap::Text], false)]);
+    let waiting = async {
+        let mut pieces = aipro::runs::subscribe("q1");
+        let r = ask(&w, "app-b", "music/b", json!({ "v": 1, "id": "q1", "input": { "text": "hi" } })).await;
+        let mut seen: Vec<(String, String)> = vec![];
+        while let Ok(c) = pieces.try_recv() {
+            if let Chunk::Progress(p) = c {
+                seen.push((p.phase.unwrap_or_default(), p.note.unwrap_or_default()));
+            }
+        }
+        (r, seen)
+    };
+    let busy = json!({ "v": 1, "id": "a1", "input": { "text": "hi" }, "params": { "ms": 400 } });
+    let (_, (r, seen)) = tokio::join!(ask(&w, "app-a", "music/a", busy), waiting);
+    assert_eq!(out(r.unwrap()), json!("HI"), "it ran once the other model let go");
+    let phases: Vec<&str> = seen.iter().map(|(p, _)| p.as_str()).collect();
+    assert!(phases.len() >= 3 && phases[0] == "queue", "why it waits comes first: {phases:?}");
+    assert!(phases[..phases.len() - 2].iter().all(|p| *p == "queue"), "only queue while it waits: {phases:?}");
+    assert_eq!(&phases[phases.len() - 2..], ["load", "generate"], "then its load and its run: {phases:?}");
+    assert!(seen.iter().any(|(p, n)| p == "queue" && n == "music/a is in use"), "{seen:?}");
+}
