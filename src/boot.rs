@@ -35,6 +35,9 @@ fn local<T: Cell>(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Handle<T>> {
 }
 
 pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
+    // A cell fires the schedules it missed while the app was off as it opens, and the effect that
+    // runs one needs a current runtime (aio drops it and says so otherwise): enter aio's own.
+    let _rt = aio::rt().enter();
     // What a crashed or killed aipro left running (engines, a door): it would hold GPU memory
     // and ports forever. Read before a cell opens — a schedule resumed from the store can start
     // an engine at once, and that one is this aipro's, not the reaper's.
