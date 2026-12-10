@@ -107,11 +107,24 @@ pub const COMPLETE: &str = ".aipro-complete";
 /// t2v's mark on a folder it finished (its copies are linked in).
 pub const T2V_COMPLETE: &str = ".t2v-complete";
 
+/// Every file of a catalog model is on disk: its own, and the companions and shards beside it
+/// (a 70B in two parts, a projector) — one missing is a model that cannot load.
+async fn all_there(dir: &Path, e: &Entry) -> bool {
+    let own = std::iter::once(e.file.as_str());
+    let also = e.also.iter().flatten().map(|a| a.file.as_str());
+    for file in own.chain(also) {
+        if !exists(dir.join(file)).await {
+            return false;
+        }
+    }
+    true
+}
+
 /// Every file of a catalog model is on disk.
 pub async fn is_complete(e: &Entry) -> bool {
     let dir = entry_dir(e);
     if e.snaps.is_none() {
-        return exists(dir.join(&e.file)).await;
+        return all_there(&dir, e).await;
     }
     exists(dir.join(COMPLETE)).await || exists(dir.join(T2V_COMPLETE)).await
 }
@@ -309,6 +322,7 @@ pub fn downloading(progress: SayProgress, what: String) -> impl Fn(u64, u64) + S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aipro_media::catalog::Also;
 
     const DIFFUSERS: &str = r"^(model_index\.json|[^/]+/(?!.*\.(safetensors|bin|pt|pth|ckpt|onnx|gguf|msgpack|h5)$).+|transformer/d-00001-of-00002\.safetensors|transformer/d-00002-of-00002\.safetensors|text_encoder/model\.safetensors|vae/diffusion_pytorch_model\.safetensors)$";
     const FLASH_NEXT: &str = r"^Qwen3\.8-Flash-Next-UD-Q4_K_XL-0000[1-4]-of-00004\.gguf$";
@@ -347,6 +361,56 @@ mod tests {
     fn matched(src: &str) -> Vec<&'static str> {
         let i = Include::new(src).unwrap();
         PATHS.iter().copied().filter(|p| i.is_match(p)).collect()
+    }
+
+    /// A model in two parts with a projector, as the catalog lists one: the pieces beside its file.
+    fn split_entry() -> Entry {
+        Entry {
+            id: "big-70b".into(),
+            engine: Engine::Llama,
+            tasks: vec![],
+            repo: "org/big".into(),
+            file: "big-00001-of-00002.gguf".into(),
+            size_b: 10,
+            params: String::new(),
+            quant: String::new(),
+            family: String::new(),
+            url: None,
+            also: Some(vec![
+                Also { file: "big-00002-of-00002.gguf".into(), url: String::new(), size_b: 10 },
+                Also { file: "mmproj.gguf".into(), url: String::new(), size_b: 1 },
+            ]),
+            langs: None,
+            by: None,
+            snaps: None,
+            needs: None,
+            media: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_model_is_complete_only_with_the_files_beside_it() {
+        let dir = std::env::temp_dir().join(format!("aipro-download-files-{}", std::process::id()));
+        struct Gone(PathBuf);
+        impl Drop for Gone {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _gone = Gone(dir.clone());
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = split_entry();
+        let touch = |f: &str| std::fs::write(dir.join(f), b"x").unwrap();
+        // the first shard alone: a model that cannot load, not a model aipro has
+        touch(&e.file);
+        assert!(!all_there(&dir, &e).await);
+        touch("big-00002-of-00002.gguf");
+        assert!(!all_there(&dir, &e).await, "a projector is a file of it too");
+        touch("mmproj.gguf");
+        assert!(all_there(&dir, &e).await);
+        // a partial download is not the file
+        std::fs::rename(dir.join("mmproj.gguf"), dir.join("mmproj.gguf.part")).unwrap();
+        assert!(!all_there(&dir, &e).await);
     }
 
     // Expected: `new RegExp(src).test(p)` under Node 24 on the same paths.
