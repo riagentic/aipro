@@ -77,10 +77,11 @@ fn broken(id: &str, note: String) -> (EngineInfo, Vec<Model>) {
     (info, vec![])
 }
 
-/// End engines a previous aipro left running (crash, kill -9).
-pub async fn reap_all() {
+/// End engines a previous aipro left running (crash, kill -9): the `stale` pid files, a
+/// `proc::stale_pid_files` taken before any of them could be this aipro's own.
+pub async fn reap_all(stale: &[(String, String)]) {
     for e in engines() {
-        aipro_io::proc::reap_as(&paths::run(), e.id()).await;
+        aipro_io::proc::reap_stale(&paths::run(), stale, e.id()).await;
     }
 }
 

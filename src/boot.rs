@@ -35,6 +35,10 @@ fn local<T: Cell>(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Handle<T>> {
 }
 
 pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
+    // What a crashed or killed aipro left running (engines, a door): it would hold GPU memory
+    // and ports forever. Read before a cell opens — a schedule resumed from the store can start
+    // an engine at once, and that one is this aipro's, not the reaper's.
+    let stale = aipro_io::proc::stale_pid_files(&aipro_io::paths::run());
     let pool = local::<Pool>(cfg, dirs)?;
     let remote = local::<Remote>(cfg, dirs)?;
     let stopping = Arc::new(AtomicBool::new(false));
@@ -68,8 +72,8 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
     aio::rt().spawn(async move {
         // Engines (and a door) a crashed or killed aipro left running would hold GPU memory
         // and ports forever.
-        aipro_engines::engines::reap_all().await;
-        aipro_io::proc::reap(&aipro_io::paths::run(), "door").await;
+        aipro_engines::engines::reap_all(&stale).await;
+        aipro_io::proc::reap_stale(&aipro_io::paths::run(), &stale, "door").await;
         if let Ok(a) = p.refresh() {
             _ = a.await;
         }

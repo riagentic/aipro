@@ -484,7 +484,12 @@ pub async fn reap(run: &Path, name: &str) -> bool {
     if rec.is_empty() {
         return false;
     }
-    let (pid, cmd) = parse_pid_file(&rec);
+    reap_record(&file, &rec).await
+}
+
+/// End the engine `file` names (`rec`: `<pid> <cmd>`), if it still runs that command.
+async fn reap_record(file: &Path, rec: &str) -> bool {
+    let (pid, cmd) = parse_pid_file(rec);
     let ours = is_ours(pid, cmd, &cmdline(pid));
     if ours {
         let p = pid as libc::pid_t;
@@ -502,28 +507,42 @@ pub async fn reap(run: &Path, name: &str) -> bool {
             unsafe { libc::kill(target, libc::SIGKILL) };
         }
     }
-    let _ = tokio::fs::remove_file(&file).await;
+    let _ = tokio::fs::remove_file(file).await;
     ours
 }
 
-/// Reap every engine process whose name is `prefix` or starts with `prefix-`.
-pub async fn reap_as(run: &Path, prefix: &str) {
-    let mut names = Vec::new();
-    if let Ok(mut rd) = tokio::fs::read_dir(run).await {
-        while let Ok(Some(e)) = rd.next_entry().await {
-            let f = e.file_name().to_string_lossy().into_owned();
-            let n = f.strip_suffix(".pid").unwrap_or(&f).to_string();
-            if n == prefix || n.starts_with(&format!("{prefix}-")) {
-                names.push(n);
-            }
-        }
-    }
+/// The pid files `run` holds right now, `(name, record)`. A boot takes this before opening
+/// anything that may start an engine: what a crashed aipro left is reaped, its own is not.
+pub fn stale_pid_files(run: &Path) -> Vec<(String, String)> {
+    let Ok(rd) = std::fs::read_dir(run) else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?.strip_suffix(".pid")?.to_string();
+            let rec = std::fs::read_to_string(e.path()).ok()?;
+            (!rec.is_empty()).then_some((name, rec))
+        })
+        .collect()
+}
+
+/// End the engines `stale` (`stale_pid_files`) names that are `prefix` or `prefix-…`, side by
+/// side: those a previous aipro left, as they were then.
+pub async fn reap_stale(run: &Path, stale: &[(String, String)], prefix: &str) {
+    let mine: Vec<(PathBuf, String)> = stale
+        .iter()
+        .filter(|(n, _)| n == prefix || n.starts_with(&format!("{prefix}-")))
+        .map(|(n, rec)| (pid_file(run, n), rec.clone()))
+        .collect();
     let mut set = tokio::task::JoinSet::new();
-    for n in names {
-        let run = run.to_path_buf();
-        set.spawn(async move { reap(&run, &n).await });
+    for (file, rec) in mine {
+        set.spawn(async move { reap_record(&file, &rec).await });
     }
     set.join_all().await;
+}
+
+/// Reap every engine process whose name is `prefix` or starts with `prefix-`, as `run` holds
+/// them now.
+pub async fn reap_as(run: &Path, prefix: &str) {
+    reap_stale(run, &stale_pid_files(run), prefix).await;
 }
 
 /// A free loopback port (the preferred one when it is free).
@@ -870,6 +889,26 @@ mod tests {
         assert!(!run.join("llama.pid").exists());
         assert!(run.join("llamas-z.pid").exists());
         assert!(!reap(run, "nothing").await);
+    }
+
+    #[tokio::test]
+    async fn reaps_what_was_there_when_boot_looked_not_what_came_after() {
+        let d = TempDir::new();
+        let run = d.path();
+        // What the crashed aipro left: nothing worth a process (a pid that is gone).
+        std::fs::write(run.join("llama-old.pid"), "999999999 sleep 303").unwrap();
+        let stale = stale_pid_files(run);
+        // This aipro's own engine, started after boot looked: it must live.
+        let mut mine = std::process::Command::new("sleep").arg("304").spawn().unwrap();
+        let pid = mine.id();
+        std::fs::write(run.join("llama-new.pid"), format!("{pid} sleep 304")).unwrap();
+        std::fs::write(run.join("door.pid"), format!("{pid} sleep 304")).unwrap();
+        reap_stale(run, &stale, "llama").await;
+        assert!(alive(pid), "reaped an engine started after boot");
+        assert!(run.join("llama-new.pid").exists());
+        assert!(!run.join("llama-old.pid").exists(), "the stale one is gone");
+        assert!(mine.kill().is_ok());
+        _ = mine.wait();
     }
 
     #[tokio::test]
