@@ -33,24 +33,59 @@ pub async fn download(url: &str, dest: &Path, got: Got<'_>) -> Result<(), String
     unreachable!()
 }
 
+/// The version marker a download's server gave for the bytes in `part` (the `…​.part.etag` beside
+/// it): a resume is only the same file when the server still answers for that version.
+fn tag_of(part: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.etag", part.display()))
+}
+
+async fn tag(part: &Path) -> Option<String> {
+    let t = tokio::fs::read_to_string(tag_of(part)).await.ok()?;
+    let t = t.trim().to_string();
+    (!t.is_empty()).then_some(t)
+}
+
+/// Forget a part and the version it held.
+async fn drop_part(part: &Path) {
+    let _ = tokio::fs::remove_file(part).await;
+    let _ = tokio::fs::remove_file(tag_of(part)).await;
+}
+
 async fn fetch(url: &str, dest: &Path, part: &Path, got: Got<'_>) -> Result<(), String> {
     let e = |e: std::io::Error| format!("{}: {e}", part.display());
     // each attempt: the folder may have gone meanwhile
     tokio::fs::create_dir_all(dest.parent().unwrap_or(Path::new("/"))).await.map_err(e)?;
     let have = tokio::fs::metadata(part).await.map_or(0, |m| m.len());
+    let held = tag(part).await;
     let mut req = NET.get(url);
     if have > 0 {
         req = req.header("range", format!("bytes={have}-"));
+        // A file re-uploaded under the same name must not be spliced onto the old half: a server
+        // holding another version answers the whole of it instead.
+        if let Some(t) = &held {
+            req = req.header("if-range", t);
+        }
     }
     let mut res = req.send().await.map_err(|e| e.to_string())?;
+    let served = res.headers().get("etag").and_then(|v| v.to_str().ok()).map(String::from);
+    let status = res.status().as_u16();
     // past the end (a whole file never renamed, a changed one): the next try starts over
-    if res.status().as_u16() == 416 {
-        let _ = tokio::fs::remove_file(part).await;
+    if status == 416 {
+        drop_part(part).await;
     }
     if !res.status().is_success() {
-        return Err(format!("HTTP {} for {url}", res.status().as_u16()));
+        return Err(format!("HTTP {status} for {url}"));
     }
-    let resumed = res.status().as_u16() == 206;
+    let resumed = status == 206;
+    if resumed && held.is_some() && served.as_ref() != held.as_ref() {
+        // a server that takes a range whatever the tag it was asked for: the halves are of two
+        // versions, so neither is the file
+        drop_part(part).await;
+        return Err(format!("{url}: the file changed on the server; starting over"));
+    }
+    if let Some(t) = served.as_ref().filter(|_| held.is_none() || !resumed) {
+        tokio::fs::write(tag_of(part), t).await.map_err(e)?;
+    }
     let start = if resumed { have } else { 0 };
     let total = res.content_length().map_or(0, |n| start + n);
     // At `start`, not appended: a write a cancelled try left in flight lands at its own offset
@@ -74,7 +109,9 @@ async fn fetch(url: &str, dest: &Path, part: &Path, got: Got<'_>) -> Result<(), 
         return Err(format!("short download: {n} of {total} bytes"));
     }
     got(n, total);
-    tokio::fs::rename(part, dest).await.map_err(e)
+    tokio::fs::rename(part, dest).await.map_err(e)?;
+    let _ = tokio::fs::remove_file(tag_of(part)).await;
+    Ok(())
 }
 
 /// Unpack a .tar.gz into `dir` (system tar).

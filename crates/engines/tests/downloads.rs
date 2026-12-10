@@ -18,12 +18,18 @@ fn body() -> Vec<u8> {
     (0..N).map(|i| (i % 251) as u8).collect()
 }
 
-/// Requests seen: (path, range header).
-type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
+/// The same name, re-uploaded: same size, other bytes.
+fn body_b() -> Vec<u8> {
+    (0..N).map(|i| (i % 253) as u8).collect()
+}
+
+/// Requests seen: (path, range header, if-range header).
+type Seen = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
 
 /// `/drop`: the first answer breaks off halfway · `/stall`: halfway, then nothing · `/resume`: the
 /// first answer stalls halfway. A range always gets the rest. `/wrong`: a whole file of the wrong
-/// size (all of it arrives, it is not the file the catalog lists).
+/// size (all of it arrives, it is not the file the catalog lists). `/changed`: the file is
+/// re-uploaded between the halves, the new version answering whole (`etag` it holds the version).
 async fn serve(seen: Seen) -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
@@ -41,8 +47,23 @@ async fn serve(seen: Seen) -> String {
                 let req = String::from_utf8_lossy(&req).to_string();
                 let path = req.split(' ').nth(1).unwrap().to_string();
                 let range = req.lines().find_map(|l| l.strip_prefix("range: ").map(String::from));
-                seen.lock().unwrap().push((path.clone(), range.clone()));
+                let since = req.lines().find_map(|l| l.strip_prefix("if-range: ").map(String::from));
+                seen.lock().unwrap().push((path.clone(), range.clone(), since.clone()));
                 let data = body();
+                if path == "/changed" {
+                    // Re-uploaded between the halves: a server holding another version answers the
+                    // whole of it to a range asked for under the old one.
+                    let (data, tag, half) = match since {
+                        Some(_) => (body_b(), "\"v2\"", N),
+                        None => (body(), "\"v1\"", HALF),
+                    };
+                    let head =
+                        format!("HTTP/1.1 200 OK\r\ncontent-length: {N}\r\netag: {tag}\r\nconnection: close\r\n\r\n");
+                    c.write_all(head.as_bytes()).await.unwrap();
+                    c.write_all(&data[..half]).await.unwrap();
+                    c.flush().await.unwrap();
+                    return;
+                }
                 if let Some(r) = range {
                     let from: usize = r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
                     let head = format!(
@@ -121,7 +142,11 @@ fn downloads() {
         download(&format!("{at}/drop"), &dest, &|n, t| got.lock().unwrap().push((n, t))).await.unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), body());
         assert!(!root.join("a/x.bin.part").exists());
-        assert_eq!(*seen.lock().unwrap(), [("/drop".into(), None), ("/drop".into(), Some(format!("bytes={HALF}-")))]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("/drop".into(), None, None), ("/drop".into(), Some(format!("bytes={HALF}-")), None)],
+            "a server that gives no version: resumed, as before"
+        );
         assert_eq!(got.lock().unwrap().last(), Some(&(N as u64, N as u64)));
 
         // cancelled: the part stays for the next try, which resumes it
@@ -137,6 +162,19 @@ fn downloads() {
         let path = fetch_entry(&e, &show).await.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), body());
         assert_eq!(seen.lock().unwrap().last().unwrap().1, Some(format!("bytes={HALF}-")));
+
+        // re-uploaded between the halves: the half is not spliced onto the new version
+        let dest = root.join("c/x.bin");
+        download(&format!("{at}/changed"), &dest, &|_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body_b(), "the whole new version, never a mix");
+        assert!(!root.join("c/x.bin.part").exists() && !root.join("c/x.bin.part.etag").exists());
+        assert_eq!(
+            seen.lock().unwrap().iter().filter(|s| s.0 == "/changed").cloned().collect::<Vec<_>>(),
+            [
+                ("/changed".into(), None, None),
+                ("/changed".into(), Some(format!("bytes={HALF}-")), Some("\"v1\"".into()))
+            ]
+        );
 
         // the server's copy is not the catalog's: refused, and not kept as if it were the model
         let e = entry("wrong", format!("{at}/wrong"));
