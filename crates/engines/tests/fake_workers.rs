@@ -478,6 +478,25 @@ async fn music(m: &Machine) {
     until("still listed as running", || !m.home().join("run/music.pid").exists()).await;
     let info = MUSIC.info().await.unwrap().0;
     assert_eq!((info.state, info.loaded), (EngineState::Stopped, vec![]));
+
+    // Two requests at once: the second waits for the first. Its model's load stops the sidecar
+    // (another model's weights), so without the turn it stopped the job that was running.
+    m.file("music/checkpoints/acestep-v15-sft/model-1.safetensors", "w");
+    let (a, b) = (Seen::default(), Seen::default());
+    let first = tokio::spawn(MUSIC.run(ctx(model_of(&MUSIC, "acestep-v15-turbo").await, tune("slow"), json!({}), &a)));
+    until("the first job runs", || notes(&a).iter().any(|n| n == "Preparing inputs")).await;
+    let starts = m.calls_with("acestep").len();
+    let second = tokio::spawn(MUSIC.run(ctx(model_of(&MUSIC, "acestep-v15-sft").await, tune("second"), json!({}), &b)));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!first.is_finished(), "the other request's load stopped the job that was running");
+    assert_eq!(m.calls_with("acestep").len(), starts, "a second sidecar beside a running job");
+    first.abort();
+    let _ = first.await;
+    let f = files(second.await.unwrap()).remove(0);
+    assert_eq!(std::fs::read_to_string(&f.path).unwrap(), "RIFF second");
+    assert_eq!(m.calls_with("acestep").len(), starts + 1, "the second model's sidecar");
+    MUSIC.stop().await;
+
     // started from the panel, it comes up idle
     MUSIC.start().await.unwrap();
     let info = MUSIC.info().await.unwrap().0;

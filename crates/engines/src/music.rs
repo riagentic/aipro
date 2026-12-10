@@ -18,6 +18,7 @@ use aipro_sched::engine::{EngineInfo, EngineState};
 use aipro_sched::params::{MUSIC_PARAMS, check_params};
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 
 use crate::engines::Engine;
 use crate::flight::{Flights, Say};
@@ -79,6 +80,8 @@ static STARTING: AtomicBool = AtomicBool::new(false);
 static STARTS: Flights<(), ()> = Flights::new();
 /// One load per checkpoint, shared by every request for it.
 static LOADS: Flights<(), Progress> = Flights::new();
+/// One job at a time: ACE-Step's sidecar runs one.
+static ONE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
 
 fn base() -> String {
     format!("http://127.0.0.1:{}", PORT.load(Ordering::SeqCst))
@@ -171,11 +174,11 @@ async fn stop() {
 }
 
 /// `model` up in a fresh sidecar placed by the referee. A model switch inside ACE-Step keeps the
-/// old weights resident: restart instead, so the old model really leaves the GPU.
+/// old weights resident: restart instead, so the old model really leaves the GPU. Its caller holds
+/// the one job's turn, so a failed load is stopped there (the sidecar is already down by then).
 async fn load(model: String, need_b: u64, in_use: Vec<String>, say: Say<Progress>) -> Result<(), String> {
     say(Progress::new("start", Some(-1.0), Some("making room".into())));
     stop().await;
-    let undo = Undo::new(|| drop(tokio::spawn(stop()))); // half loaded: the GPU goes back
     let (gpu, _turn) = ensure_room(need_b, &in_use, Some(&PROC)).await?;
     say(Progress::new("start", None, Some(format!("starting on GPU {gpu}"))));
     start(gpu).await?;
@@ -183,7 +186,6 @@ async fn load(model: String, need_b: u64, in_use: Vec<String>, say: Say<Progress
     let init = json!({ "model": model, "init_llm": true, "lm_model_path": LM });
     api("/v1/init", Some(init), Duration::from_secs(30 * 60)).await?;
     *lock(&LOADED) = Some(model);
-    undo.disarm();
     Ok(())
 }
 
@@ -318,12 +320,21 @@ async fn run(ctx: RunCtx) -> Result<Output, String> {
         return Err(bad);
     }
     let model = ctx.model.name.clone();
+    // One job at a time: the sidecar runs one, and another request's load (a model switch stops
+    // it) or cancel would stop it under the job that is running.
+    let one = ONE.acquire().await.map_err(|e| e.to_string())?;
+    // No engine-side cancel: a dropped request stops the sidecar, the turn going with the stop so
+    // the next request starts one of its own instead of being stopped by this one.
+    let undo = Undo::new(move || {
+        drop(tokio::spawn(async move {
+            let _one = one;
+            stop().await
+        }))
+    });
     if !PROC.running() || lock(&LOADED).as_deref() != Some(&model) {
         let (m, need_b, in_use) = (model.clone(), vram_need(&ctx.model) as u64, ctx.in_use.clone());
         LOADS.join(&model, move |say| load(m, need_b, in_use, say), |p| (ctx.progress)(p)).await?;
     }
-    // no engine-side cancel: a dropped request stops the GPU work
-    let undo = Undo::new(|| drop(tokio::spawn(stop())));
     let r = job(&ctx, task_body(&ctx.params, &prompt, ctx.input.lyrics.as_deref(), &model)).await;
     undo.disarm();
     r
