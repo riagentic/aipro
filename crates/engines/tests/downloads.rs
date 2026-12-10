@@ -64,6 +64,20 @@ async fn serve(seen: Seen) -> String {
                     c.flush().await.unwrap();
                     return;
                 }
+                if path == "/416" {
+                    // a part the file has nothing at: no such range, then the whole file
+                    let head = if range.is_some() {
+                        "HTTP/1.1 416 Range Not Satisfiable\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_string()
+                    } else {
+                        format!("HTTP/1.1 200 OK\r\ncontent-length: {N}\r\nconnection: close\r\n\r\n")
+                    };
+                    c.write_all(head.as_bytes()).await.unwrap();
+                    if range.is_none() {
+                        c.write_all(&data).await.unwrap();
+                    }
+                    return;
+                }
                 if let Some(r) = range {
                     let from: usize = r.trim_start_matches("bytes=").trim_end_matches('-').parse().unwrap();
                     let head = format!(
@@ -174,6 +188,18 @@ fn downloads() {
                 ("/changed".into(), None, None),
                 ("/changed".into(), Some(format!("bytes={HALF}-")), Some("\"v1\"".into()))
             ]
+        );
+
+        // a part the server has nothing for: dropped, and the file fetched whole
+        let dest = root.join("d/x.bin");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(format!("{}.part", dest.display()), [0u8; 10]).unwrap();
+        download(&format!("{at}/416"), &dest, &|_, _| {}).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body());
+        assert_eq!(
+            seen.lock().unwrap().iter().filter(|s| s.0 == "/416").map(|s| s.1.clone()).collect::<Vec<_>>(),
+            [Some(format!("bytes=10-")), None],
+            "the dead part is not asked for again"
         );
 
         // the server's copy is not the catalog's: refused, and not kept as if it were the model

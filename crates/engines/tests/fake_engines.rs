@@ -211,6 +211,14 @@ fn alive(pid: &Value) -> bool {
     Path::new(&format!("/proc/{}", pid.as_u64().unwrap())).exists()
 }
 
+async fn wait_dead(pid: &Value) {
+    let t = Instant::now();
+    while alive(pid) {
+        assert!(t.elapsed() < Duration::from_secs(15), "{pid} never went");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[test]
 fn fake_engines() {
     let root = std::env::temp_dir().join(format!("aipro-engines-test-{}", std::process::id()));
@@ -252,6 +260,7 @@ fn fake_engines() {
         weights_ladder(&m, &pool).await;
         hung_health_exits(&m).await;
         cancelled_load_leaves_nothing(&m).await;
+        a_dead_server_leaves_nothing(&m).await;
         makes_room(&m).await;
         runners(&m, &pool).await;
         a_gpu_without_a_monitor_goes_first(&m, &pool).await;
@@ -370,6 +379,31 @@ async fn cancelled_load_leaves_nothing(m: &Machine) {
     assert!(ask(m, "ok-c", &[]).await.0.is_ok());
     assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
     LLAMA.stop().await;
+}
+
+/// A server that died after loading (a crash, the OOM killer): it holds nothing, so it is not
+/// loaded, and an ask starts it again instead of talking to its port — through `info` and straight
+/// at the engine's own ask, the two places that keep the map.
+async fn a_dead_server_leaves_nothing(m: &Machine) {
+    gguf(&m.models().join("die-a.gguf"), 256 * MIB);
+    assert!(ask(m, "die-a", &[]).await.0.is_ok());
+    assert_eq!(loaded().await, ["llama/die-a"]);
+    let pid = m.calls_of("die-a.gguf")[0]["pid"].clone();
+    wait_dead(&pid).await;
+    // no info first: the ask itself must not talk to a dead port
+    let (out, _) = ask(m, "die-a", &[]).await;
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(m.calls_of("die-a.gguf").len(), 2, "a dead server served the ask");
+    assert_eq!(loaded().await, ["llama/die-a"]);
+
+    gguf(&m.models().join("die-b.gguf"), 256 * MIB);
+    assert!(ask(m, "die-b", &[]).await.0.is_ok());
+    let pid = m.calls_of("die-b.gguf")[0]["pid"].clone();
+    wait_dead(&pid).await;
+    assert!(!loaded().await.contains(&"llama/die-b".into()), "a dead server is loaded");
+    LLAMA.stop().await;
+    assert!(loaded().await.is_empty());
+    assert!(m.calls_of("die-b.gguf").iter().all(|c| !alive(&c["pid"])));
 }
 
 async fn makes_room(m: &Machine) {

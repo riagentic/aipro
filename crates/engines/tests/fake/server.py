@@ -2,7 +2,7 @@
 (FAKE_LOG), answers /health and a streamed /v1/chat/completions. What it does follows the model's
 file name: oomctx (out of memory above 8K of context), oomw (out of memory once, on the weights),
 cut (the stream stops mid-answer, as a crashed engine's does), hang (/health never answers, exits
-after 3 s), never (never finishes loading)."""
+after 3 s), never (never finishes loading), die (dies after it loaded, as a crash does)."""
 
 import json
 import os
@@ -41,6 +41,9 @@ if "oomw" in model:
         sys.exit(1)
 if "hang" in model:
     threading.Timer(3, lambda: os._exit(3)).start()
+if "die" in model:
+    # loaded (past the health poll's 0.5 s), then gone: a crash, or the OOM killer
+    threading.Timer(1.5, lambda: os._exit(9)).start()
 
 t0 = time.time()
 
