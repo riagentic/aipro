@@ -1,14 +1,16 @@
 //! tests/lib.test.ts — the parts on these modules (the rest: pick, models, hw, catalog … crates).
 mod common;
 
-use aipro_contract::Status::{Active, Done};
+use aipro_contract::Status::{Active, Done, Queued};
 use aipro_contract::{Cap, Input, Msg, Req, Role, ToolCall};
 use aipro_sched::linger::lingering;
 use aipro_sched::load::{MINUTE_MS, add_busy, load_per_minute, trim_load};
 use aipro_sched::openai::{ask_of, error_of, need_of, reply_of, sse_of, who_of};
 use aipro_sched::params::{TEXT_PARAMS, check_params};
 use aipro_sched::plain::plain;
+use aipro_sched::priority::{NO_POLICY, NO_SHARE, Waiting, start_gate};
 use aipro_sched::same::changed;
+use aipro_sched::schedule::Facts;
 use aipro_sched::tasks::{from_reply, to_call};
 use aipro_sched::transcript::{RawSegment, segments_of};
 use common::req;
@@ -180,6 +182,28 @@ fn openai_stream_piece_is_openais_chunk() {
         sse_of("r1", "m", 1_700_000_000_999, &json!({ "content": "hi" }), None),
         "data: {\"id\":\"chatcmpl-r1\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
     );
+}
+
+#[test]
+fn a_request_refused_for_room_does_not_hold_the_queue() {
+    // `big` was tried at 5 000 and answered "no room": it keeps its arrival (1 000) for fairness,
+    // but the head of the load order goes to the model that has not tried yet.
+    let mut big = req("r1", "gn", "big", Queued, 0, 1_000);
+    big.ran = Some(5_000);
+    let fit = req("r2", "gn", "fit", Queued, 0, 2_000);
+    let me = Waiting::from(&fit);
+    let reqs = [big, fit.clone()];
+    let f = Facts::default();
+    let gate = start_gate(&NO_POLICY, &NO_SHARE, me, &reqs, false, 1, 6_000, &f);
+    assert_eq!(gate, None, "fit waits behind a model that cannot load");
+    // nor does it end a loaded model's turn for room it can never use
+    let mut late = req("r3", "gn", "big", Queued, 0, 0);
+    late.ran = Some(5_900);
+    let mine = req("r5", "gn", "small", Queued, 0, 6_000);
+    let me = Waiting::from(&mine);
+    let f = Facts { loaded: vec!["small".into()], ..Facts::default() };
+    let gate = start_gate(&NO_POLICY, &NO_SHARE, me, &[late], true, 1, 6_000, &f);
+    assert_eq!(gate, None, "the loaded model ends its turn for a model that cannot load");
 }
 
 #[test]

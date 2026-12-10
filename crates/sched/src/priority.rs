@@ -96,6 +96,13 @@ fn key_of(p: &Policy, sh: &Share, r: Waiting) -> (i64, u64, i64, u64) {
     (r.boost.unwrap_or(0).saturating_neg(), pass_of(sh, r.app), rank_of(p, r.app), r.at)
 }
 
+/// A request as the order reads it: one whose engine answered "no room" has had its turn at being
+/// first, so when it last tried counts, not when it arrived — else a model that cannot load holds
+/// the queue, and ends a loaded model's turn for room it can never use.
+fn as_waiting(r: &Req) -> Waiting<'_> {
+    Waiting { at: r.at.max(r.ran.unwrap_or(0)), ..Waiting::from(r) }
+}
+
 /// Models request `me` may not take: any running work (R1), and an idle model within its grace
 /// (R3) — another app used it less than G ago and `me` has waited less than G.
 pub fn protected_models(me: Waiting, reqs: &[Req], leases: &[Lease], now: u64, f: &Facts) -> Vec<String> {
@@ -137,7 +144,7 @@ pub fn start_gate(
         .filter(|r| r.status == Status::Queued && r.id != me.id && paused_why(p, &r.app).is_none())
         .collect();
     let mk = key_of(p, sh, me);
-    let ahead = |r: &Req| key_of(p, sh, r.into()) < mk;
+    let ahead = |r: &Req| key_of(p, sh, as_waiting(r)) < mk;
     // the model's free slots go to the next turns first
     let same: Vec<&&Req> = queued.iter().filter(|r| r.model == me.model && ahead(r)).collect();
     if same.len() >= free {
@@ -149,7 +156,7 @@ pub fn start_gate(
         // load, so the turn before does not shorten it
         let t = turn_ms(f, me.model);
         let began = f.loaded_at.get(me.model).copied().unwrap_or(0);
-        let due = cold.find(|r| now.saturating_sub(r.at.max(began)) as f64 >= t)?;
+        let due = cold.find(|r| now.saturating_sub(as_waiting(r).at.max(began)) as f64 >= t)?;
         return Some(format!("{} finishes its turn: {} has waited {}", me.model, due.model, secs(t)));
     }
     // R2: among models to load, the one asked for first in queue order
