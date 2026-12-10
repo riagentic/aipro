@@ -1,6 +1,8 @@
 //! remote: apps on other machines. The door open or shut, and one key per
 //! remote app (aipro keeps only each key's hash; the panel makes the key and
 //! shows it once). Off by default. The panel's alone.
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use aio::prelude::*;
 use aipro_sched::remote::{RemoteApp, bad_name};
 
@@ -60,12 +62,26 @@ pub struct Seen {
     pub cert_dir: String,
 }
 
+/// The door as the refresh loop left it: whether it was seen up. A door that came up and then
+/// went is opened again (a crash); one that never came up is left to the person — its note says
+/// why, and starting it every 2 s would only fill the log.
+static UP: AtomicBool = AtomicBool::new(false);
+
+/// Whether the door is opened now: it should be up and is not, and either it came up before and
+/// went, or the last try left no reason it could not start. Pure.
+fn needs_open(running: bool, note: &str, up: bool) -> bool {
+    !running && (up || note.is_empty())
+}
+
 /// The door should be up and is not (crashed, port taken): try again, then say how it is.
 async fn look(reopen: Option<u16>) -> Seen {
-    if let Some(port) = reopen
-        && !door::status().running
-        && door::status().note.is_empty()
+    let st = door::status();
+    if st.running {
+        UP.store(true, Ordering::Relaxed);
+    } else if needs_open(st.running, &st.note, UP.load(Ordering::Relaxed))
+        && let Some(port) = reopen
     {
+        UP.store(false, Ordering::Relaxed); // one try per crash
         door::open(port).await;
     }
     let st = door::status();
@@ -163,5 +179,25 @@ impl Remote {
         .await;
         self.keys(apps);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A crashed door leaves a note ("the door exited (code 101)" — `door::status`), and the note
+    /// used to stop it ever being opened again: remote apps were cut off until someone toggled it.
+    #[test]
+    fn a_door_that_crashed_is_opened_again_once() {
+        // the first start, and a door that was shut: opened
+        assert!(needs_open(false, "", false));
+        // a start that never came up (its reason is in the note): not tried again
+        assert!(!needs_open(false, "the door exited (code 1)", false));
+        // it came up and then crashed: opened again, though the crash left a note
+        assert!(needs_open(false, "the door exited (code 101)", true));
+        assert!(needs_open(false, "the address is in use", true));
+        // already up: nothing to do
+        assert!(!needs_open(true, "", false) && !needs_open(true, "the door exited (code 1)", true));
     }
 }
