@@ -142,7 +142,7 @@ impl Default for Broker {
     }
 }
 
-fn live(r: &Req) -> bool {
+pub(crate) fn live(r: &Req) -> bool {
     LIVE.contains(&r.status)
 }
 

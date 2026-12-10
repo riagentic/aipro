@@ -126,6 +126,8 @@ struct FakePool {
     gpus: Mutex<Vec<Gpu>>,
     caps: Mutex<Vec<(String, String)>>,
     fits: Mutex<BTreeMap<String, Fit>>,
+    /// What live requests hold, as the broker says it.
+    in_use: Mutex<Vec<String>>,
 }
 
 impl Pool for FakePool {
@@ -157,6 +159,9 @@ impl Pool for FakePool {
     }
     fn caps(&self) -> Vec<(String, String)> {
         self.caps.lock().unwrap().clone()
+    }
+    fn in_use(&self) -> Vec<String> {
+        self.in_use.lock().unwrap().clone()
     }
     fn ollama_loaded(&self) -> BoxFut<'_, Vec<(String, u64)>> {
         Box::pin(async { vec![] })
@@ -250,6 +255,7 @@ fn fake_engines() {
         gpus: Mutex::new(vec![gpu(0)]),
         caps: Mutex::new(vec![("0".into(), "8.9".into())]),
         fits: Mutex::default(),
+        in_use: Mutex::default(),
     });
     set_pool(pool.clone());
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
@@ -261,7 +267,7 @@ fn fake_engines() {
         hung_health_exits(&m).await;
         cancelled_load_leaves_nothing(&m).await;
         a_dead_server_leaves_nothing(&m).await;
-        makes_room(&m).await;
+        makes_room(&m, &pool).await;
         runners(&m, &pool).await;
         a_gpu_without_a_monitor_goes_first(&m, &pool).await;
         LLAMA.stop().await;
@@ -406,7 +412,7 @@ async fn a_dead_server_leaves_nothing(m: &Machine) {
     assert!(m.calls_of("die-b.gguf").iter().all(|c| !alive(&c["pid"])));
 }
 
-async fn makes_room(m: &Machine) {
+async fn makes_room(m: &Machine, pool: &FakePool) {
     for n in ["big-a", "big-b", "big-c", "big-d"] {
         gguf(&m.models().join(format!("{n}.gguf")), 1536 * MIB);
     }
@@ -436,6 +442,19 @@ async fn makes_room(m: &Machine) {
     assert!(err.starts_with("busy: needs ") && err.ends_with("— llama/big-c already runs hybrid and is busy"), "{err}");
     assert!(m.calls_of("big-d.gguf").is_empty());
     assert_eq!(loaded().await, ["llama/big-b", "llama/big-c"]);
+    LLAMA.stop().await;
+
+    // A request that waited minutes carries its `in_use` from before another app's load began: the
+    // model that app runs now is in use, so nothing frees it for this load — which goes hybrid
+    // instead. (The request's own snapshot names no one; the pool's word is the live one.)
+    assert!(ask(m, "big-a", &[]).await.0.is_ok());
+    *pool.in_use.lock().unwrap() = vec!["llama/big-a".into()];
+    let (out, seen) = ask(m, "big-b", &[]).await;
+    assert!(out.is_ok(), "{out:?}");
+    assert_eq!(loaded().await, ["llama/big-a", "llama/big-b"], "a model a live request uses was freed");
+    assert_eq!(events::why_of("llama/big-a"), None, "big-a was freed for a load that could go hybrid");
+    assert!(seen.progress.lock().unwrap().iter().any(|p| p.p.mode == Some(Mode::Hybrid)), "hybrid, not a free");
+    *pool.in_use.lock().unwrap() = vec![];
     LLAMA.stop().await;
 }
 

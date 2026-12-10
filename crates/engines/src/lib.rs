@@ -45,6 +45,12 @@ pub trait Pool: Send + Sync {
     fn probe(&self) -> BoxFut<'_, Probed>;
     /// Each NVIDIA card's `(index, compute_cap)`, as last probed.
     fn caps(&self) -> Vec<(String, String)>;
+    /// Model ids live requests hold right now (the broker's). The referee reads them beside the
+    /// request's own `in_use`: one that waited a long time carries a snapshot from before another
+    /// app loaded and began using a model, and that model is never this load's price.
+    fn in_use(&self) -> Vec<String> {
+        vec![]
+    }
     /// Ollama's loaded models, `(name, bytes)`: the referee frees them too.
     fn ollama_loaded(&self) -> BoxFut<'_, Vec<(String, u64)>> {
         Box::pin(room::ollama_loaded())

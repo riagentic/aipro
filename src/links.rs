@@ -80,6 +80,12 @@ impl aipro_engines::Pool for EnginesPool {
     fn caps(&self) -> Vec<(String, String)> {
         crate::pool::CAPS.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
+    /// The models live requests hold now: a request that queued for minutes carries its snapshot
+    /// from before another app's load.
+    fn in_use(&self) -> Vec<String> {
+        let Some(b) = broker() else { return vec![] };
+        b.state().reqs.iter().filter(|r| crate::broker::live(r)).map(|r| r.model.clone()).collect()
+    }
 }
 
 /// Whether link `p` closing was its app's last: a restarting app's new link opens before its old

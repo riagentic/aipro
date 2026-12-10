@@ -270,6 +270,14 @@ async fn place(
     };
     let mut why = String::new();
     for _ in 0..6 {
+        // Besides this request's own snapshot — stale after a long wait — what live requests hold
+        // now: another app's model is never the price of this load.
+        let mut skip: Vec<String> = in_use.to_vec();
+        for m in pool.in_use() {
+            if !skip.contains(&m) {
+                skip.push(m);
+            }
+        }
         let hw = pool.probe().await.hw;
         let reserves = {
             let mut p = POLICY.write().unwrap_or_else(|e| e.into_inner());
@@ -282,7 +290,7 @@ async fn place(
             .filter(|g| g.id.starts_with("nvidia:") && cards.is_none_or(|c| c.contains(&g.id)))
             .cloned()
             .collect();
-        let mut idle: Vec<Holder> = holders().await?.into_iter().filter(|h| !in_use.contains(&h.id)).collect();
+        let mut idle: Vec<Holder> = holders().await?.into_iter().filter(|h| !skip.contains(&h.id)).collect();
         idle.sort_by_key(|h| std::cmp::Reverse(h.vram_b));
         let sizes: Vec<(String, u64)> = idle.iter().map(|h| (h.id.clone(), h.vram_b)).collect();
         let hybrid = lock(&HYBRID).clone();
