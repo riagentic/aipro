@@ -214,7 +214,39 @@ struct Bin {
 }
 
 /// None: not looked for yet; Some(None): none found.
-static BIN: Mutex<Option<Option<Bin>>> = Mutex::new(None);
+static BIN: Mutex<Option<Option<Chosen>>> = Mutex::new(None);
+
+/// The binary and when it was chosen. A check fails on a busy disk or a wedged driver, not only
+/// on a broken build: a choice is made again after `RECHECK`, so a CUDA build that lost one
+/// check is not lost for the life of aipro.
+#[derive(Clone)]
+struct Chosen {
+    bin: Bin,
+    at: Instant,
+}
+
+const RECHECK: Duration = Duration::from_secs(600);
+
+impl Chosen {
+    fn current(&self, now: Instant) -> bool {
+        now.duration_since(self.at) < RECHECK
+    }
+}
+
+/// The choice as it stands: None when it is to be made (again).
+fn chosen() -> Option<Option<Bin>> {
+    let now = Instant::now();
+    match lock(&BIN).clone() {
+        Some(Some(c)) if c.current(now) => Some(Some(c.bin)),
+        Some(None) => Some(None),
+        _ => None,
+    }
+}
+
+/// Keep `b` as the choice from now on.
+fn choose(b: Option<Bin>) {
+    *lock(&BIN) = Some(b.map(|bin| Chosen { bin, at: Instant::now() }));
+}
 
 fn kind_of(p: &str) -> Kind {
     let p = p.to_lowercase();
@@ -332,7 +364,7 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
         tokio::fs::remove_file(&tgz).await.map_err(|e| format!("{}: {e}", tgz.display()))?;
     }
     let b = find_bin().await.ok_or_else(|| format!("llama.cpp {tag} installed but llama-server does not run here"))?;
-    *lock(&BIN) = Some(Some(b.clone()));
+    choose(Some(b.clone()));
     Ok(b)
 }
 
@@ -340,13 +372,13 @@ static INSTALL: Flights<Bin, Progress> = Flights::new();
 
 /// The binary a request runs: the one found, else found now, else installed (one install for all).
 async fn bin_for_run(ctx: &RunCtx) -> Result<Bin, String> {
-    if let Some(Some(b)) = lock(&BIN).clone() {
+    if let Some(Some(b)) = chosen() {
         return Ok(b);
     }
     let job = |say| async move {
         match find_bin().await {
             Some(b) => {
-                *lock(&BIN) = Some(Some(b.clone()));
+                choose(Some(b.clone()));
                 Ok(b)
             }
             None => install(say).await,
@@ -858,11 +890,10 @@ fn state(m: &mut Model, s: &Srv, vulkan: bool) {
 }
 
 async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
-    if lock(&BIN).is_none() {
-        let b = find_bin().await;
-        lock(&BIN).get_or_insert(b);
+    if chosen().is_none() {
+        choose(find_bin().await);
     }
-    let bin = lock(&BIN).clone().flatten();
+    let bin = lock(&BIN).clone().flatten().map(|c| c.bin);
     let pool = pool()?;
     let caps = pool.caps();
     let on_disk = GGUFS.get().await?;
@@ -1061,6 +1092,14 @@ mod tests {
 
     fn caps(c: &[(&str, &str)]) -> Vec<(String, String)> {
         c.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn a_chosen_binary_is_looked_for_again_after_ten_minutes() {
+        let at = Instant::now();
+        let c = Chosen { bin: Bin { path: "/b/cpu/llama-server".into(), kind: Kind::Cpu, adopted: false }, at };
+        assert!(c.current(at + Duration::from_secs(599)), "a stand-in stands for a while");
+        assert!(!c.current(at + RECHECK), "and is replaced by the best build once the check is redone");
     }
 
     #[test]
