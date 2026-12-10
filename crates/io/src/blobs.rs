@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aipro_contract::{File, Input};
@@ -30,6 +30,17 @@ fn blob_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// A copy in progress, under its own name in `inputs/`: gone on any failure. A store read that
+/// fails midway or a full disk would else leave it there for good — nothing sweeps `inputs/` but
+/// the blob ids it copied.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 /// `blob:<id>` → a local file with those bytes (`<home>/inputs/<id>`); anything else unchanged.
 fn local(store: &impl BlobStore, inputs: &Path, r: &str) -> Result<String, String> {
     let Some(id) = r.strip_prefix("blob:").filter(|id| blob_id(id)) else { return Ok(r.to_string()) };
@@ -41,6 +52,7 @@ fn local(store: &impl BlobStore, inputs: &Path, r: &str) -> Result<String, Strin
         // its own: two requests may copy the same blob at once
         static N: AtomicU64 = AtomicU64::new(0);
         let tmp = inputs.join(format!("{id}.{}-{}.part", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _part = Part(tmp.clone()); // after the rename it names nothing: its drop is a no-op
         let mut f = fs::File::create(&tmp).map_err(e)?;
         io::copy(&mut src, &mut f).map_err(e)?;
         f.sync_all().map_err(e)?; // never a short file under the id after a crash
@@ -134,6 +146,50 @@ mod tests {
         fn delete(&self, id: &str) -> io::Result<bool> {
             Ok(self.0.borrow_mut().remove(id).is_some())
         }
+    }
+
+    /// A copy that dies midway (a store read that fails, a full disk): nothing stays in `inputs/`.
+    /// Leftover `.part` files are never swept — only the ids the sweep copies are.
+    #[test]
+    fn a_copy_that_fails_leaves_no_file() {
+        struct Half(usize);
+        impl Read for Half {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0 {
+                    0 => {
+                        self.0 = 1;
+                        buf[..3].copy_from_slice(b"abc");
+                        Ok(3)
+                    }
+                    _ => Err(io::Error::other("no space left on device")),
+                }
+            }
+        }
+        struct Bad;
+        impl BlobStore for Bad {
+            fn open(&self, _: &str) -> io::Result<Option<impl Read>> {
+                Ok(Some(Half(0)))
+            }
+            fn put(&self, _: impl Read, _: Option<&str>) -> io::Result<String> {
+                unreachable!()
+            }
+            fn list(&self) -> io::Result<Vec<String>> {
+                Ok(vec![])
+            }
+            fn delete(&self, _: &str) -> io::Result<bool> {
+                Ok(false)
+            }
+        }
+        let d = TempDir::new();
+        let id = format!("{:064x}", 7);
+        let e = local(&Bad, &d.path().join("inputs"), &format!("blob:{id}")).unwrap_err();
+        assert_eq!(e, format!("blob {id}: no space left on device"));
+        let left: Vec<String> = fs::read_dir(d.path().join("inputs"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
     }
 
     #[test]
