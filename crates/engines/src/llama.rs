@@ -6,7 +6,9 @@
 //! official release (CUDA on NVIDIA, Vulkan on other GPUs, else CPU).
 //!
 //! The runner per model: Basalt on a Blackwell card (built) for an official Inkling 2 Mini (its
-//! pack verified) and for Basalt's own Qwen4-35B-A3B packs (listed as models of their own); Strata for the Qwen3.8-Flash-Next files it has kernels for (built); else
+//! pack verified) and for Basalt's own Qwen4-35B-A3B packs (listed as models of their own); TensorFold
+//! on a Blackwell card for Qwen4-35B-A3B FITQ packs (listed by their folder, the engine and the
+//! drafter here); Strata for the Qwen3.8-Flash-Next files it has kernels for (built); else
 //! llama.cpp, its layers placed from the GGUF header, and a load that still runs out of memory
 //! retried smaller (the fit ladder, what worked remembered).
 
@@ -25,6 +27,9 @@ use aipro_pick::events::EvKind;
 use aipro_pick::models::{FileSize, Gguf, Model, Phase, RuntimeId, SHARD, Store, group_gguf, tasks_of, vram_need};
 use aipro_runners::basalt::{
     BasaltModel, basalt_args, basalt_cards, basalt_model, basalt_need_b, basalt_plan, is_basalt_pack,
+};
+use aipro_runners::fitq::{
+    CONTEXT as FITQ_CONTEXT, DRAFTER, fitq_args, fitq_env, fitq_healthy, fitq_need_b, fitq_pack, fitq_plan,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
@@ -66,6 +71,9 @@ static BUILDS: LazyLock<PathBuf> =
 fn ctx_for(id: &str, path: &str) -> u64 {
     if let Some(m) = basalt_model(path) {
         return m.ctx;
+    }
+    if fitq_pack(path).is_some() {
+        return FITQ_CONTEXT;
     }
     let long = [TaskId::TextCode, TaskId::TextReason].into_iter().any(|t| recommended(t) == Some(id));
     if long || strata_model(path).is_some() { 65_536 } else { 16_384 }
@@ -144,12 +152,80 @@ async fn basalt_packs() -> Vec<Gguf> {
     out
 }
 
+/// A file only its own engine reads (no llama.cpp header): a Basalt or a FITQ pack.
+fn is_pack(path: &str) -> bool {
+    is_basalt_pack(path) || fitq_pack(path).is_some()
+}
+
+/// TensorFold's commit the FITQ recipe was measured with.
+const FITQ_ENGINE_ID: &str = "1b61bf0da";
+
+/// The XDG data home (`~/.local/share`), where FITQ engines and packs are commonly kept.
+fn data_home() -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".local/share"))
+}
+
+/// `tensorfold-native`: AIPRO_FITQ_BIN, else aipro's own, else where a FITQ app put it.
+async fn fitq_bin() -> Option<PathBuf> {
+    let at = |root: PathBuf| root.join("fitq/engine").join(FITQ_ENGINE_ID).join("tensorfold-native");
+    let named = std::env::var_os("AIPRO_FITQ_BIN").filter(|v| !v.is_empty()).map(PathBuf::from);
+    for b in named.into_iter().chain([at(paths::home().join("engines")), at(data_home())]) {
+        if exists(&b).await {
+            return Some(b);
+        }
+    }
+    None
+}
+
+/// The drafter a FITQ pack runs with: beside the pack's folder, else in the data home.
+async fn fitq_drafter(path: &str) -> Option<PathBuf> {
+    let beside = Path::new(path).parent()?.parent().map(|d| d.join(DRAFTER));
+    for d in beside.into_iter().chain([data_home().join("fitq").join(DRAFTER)]) {
+        if exists(d.join("drafter.fitq")).await {
+            return Some(d);
+        }
+    }
+    None
+}
+
+/// Where FITQ packs are looked for: aipro's store, then the folders they are commonly kept in.
+fn fitq_dirs() -> Vec<(PathBuf, u32)> {
+    let home = std::env::home_dir().unwrap_or_else(|| ".".into());
+    vec![
+        (paths::models(), 5),
+        (PathBuf::from("/opt/models"), 2),
+        (home.join("models"), 2),
+        (data_home().join("fitq"), 1),
+    ]
+}
+
+/// The FITQ packs on disk, once each (by their real path): listed by their folder's name.
+async fn fitq_packs() -> Vec<Gguf> {
+    let mut seen = BTreeSet::new();
+    let mut out = vec![];
+    for (dir, depth) in fitq_dirs() {
+        for f in files_in(dir, depth, |n| n.ends_with(".fitq")).await {
+            let path = f.path.to_string_lossy().into_owned();
+            let Some(name) = fitq_pack(&path).map(String::from) else { continue };
+            let real = tokio::fs::canonicalize(&f.path).await.unwrap_or_else(|_| f.path.clone());
+            if seen.insert(real) {
+                out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant: "FITQ".into() });
+            }
+        }
+    }
+    out
+}
+
 /// Who serves a model file.
 #[derive(Debug, Clone, PartialEq)]
 enum Runner {
     Llama,
     Strata(StrataModel),
     Basalt(&'static BasaltModel),
+    Fitq,
 }
 
 impl Runner {
@@ -159,6 +235,7 @@ impl Runner {
             Runner::Llama => None,
             Runner::Strata(_) => Some("Strata"),
             Runner::Basalt(_) => Some("Basalt"),
+            Runner::Fitq => Some("TensorFold"),
         }
     }
 }
@@ -166,8 +243,19 @@ impl Runner {
 /// The runner for `path` on a `kind` build: Strata for a file it has kernels for, Basalt for its
 /// models when a card it is built for (Blackwell) is here — each only when built — else
 /// llama.cpp. A Basalt pack is Basalt's whatever llama.cpp build is here (llama.cpp can't read
-/// it: without Basalt it is not listed). `caps`: each NVIDIA card's (index, compute_cap). Pure.
-fn runner(kind: Kind, path: &str, caps: &[(String, String)], strata_built: bool, basalt_built: bool) -> Runner {
+/// it: without Basalt it is not listed); a FITQ pack is TensorFold's, on a Blackwell card, with its
+/// engine and drafter here (`fitq_built`). `caps`: each NVIDIA card's (index, compute_cap). Pure.
+fn runner(
+    kind: Kind,
+    path: &str,
+    caps: &[(String, String)],
+    strata_built: bool,
+    basalt_built: bool,
+    fitq_built: bool,
+) -> Runner {
+    if fitq_pack(path).is_some() {
+        return if fitq_built && !blackwell(caps).is_empty() { Runner::Fitq } else { Runner::Llama };
+    }
     let basalt = basalt_model(path).filter(|_| basalt_built && !blackwell(caps).is_empty());
     if kind != Kind::Cuda && !is_basalt_pack(path) {
         return Runner::Llama;
@@ -193,7 +281,8 @@ async fn runner_of(kind: Kind, path: &str, caps: &[(String, String)]) -> Runner 
         Some(m) if cuda || is_basalt_pack(path) => basalt_built(m).await,
         _ => false,
     };
-    runner(kind, path, caps, strata, basalt)
+    let fitq = fitq_pack(path).is_some() && fitq_bin().await.is_some() && fitq_drafter(path).await.is_some();
+    runner(kind, path, caps, strata, basalt, fitq)
 }
 
 // ── binary ────────────────────────────────────────────────────────────
@@ -405,6 +494,7 @@ static GGUFS: LazyLock<StoreScan<Vec<Gguf>, Scan>> = LazyLock::new(|| {
                 .collect();
             let mut found = group_gguf(&files);
             found.extend(basalt_packs().await);
+            found.extend(fitq_packs().await);
             for g in &found {
                 let p = paths::place(Path::new(&g.path)).await;
                 lock(&STORES).insert(g.path.clone(), p);
@@ -510,13 +600,15 @@ static STARTS: Flights<Arc<Srv>, Progress> = Flights::new();
 
 /// llama-server answers /health once loaded (it refuses before). Strata and Basalt answer 200 as
 /// soon as they listen, `loaded: false` until the weights and the cache are up: only `loaded:
-/// true` is ready to serve.
-async fn healthy(port: u16, own: bool) -> bool {
+/// true` is ready to serve. TensorFold says `status: "ok"` (`fitq_healthy`).
+async fn healthy(port: u16, r: &Runner) -> bool {
     let res = LOOPBACK.get(format!("http://127.0.0.1:{port}/health")).timeout(Duration::from_secs(2)).send().await;
     match res {
-        Ok(r) if r.status().is_success() => {
-            !own || r.json::<Value>().await.is_ok_and(|h| h["loaded"] == Value::Bool(true))
-        }
+        Ok(res) if res.status().is_success() => match r {
+            Runner::Llama => true,
+            Runner::Fitq => res.json::<Value>().await.is_ok_and(|h| fitq_healthy(&h)),
+            _ => res.json::<Value>().await.is_ok_and(|h| h["loaded"] == Value::Bool(true)),
+        },
         _ => false,
     }
 }
@@ -570,7 +662,7 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
         return Ok(s.clone()); // the load before this one's finished it
     }
     let pool = pool()?;
-    let l = if load.b.kind == Kind::Cuda && !is_basalt_pack(&load.g.path) { layout_for(&load.g).await } else { None };
+    let l = if load.b.kind == Kind::Cuda && !is_pack(&load.g.path) { layout_for(&load.g).await } else { None };
     let base = ctx_for(&id, &load.g.path).min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
     let r = runner_of(load.b.kind, &load.g.path, &pool.caps()).await;
     // The ladder's memory is llama.cpp's: Strata and Basalt place and size themselves, so a context
@@ -677,7 +769,7 @@ async fn try_start(
             let pct = load_pct(t0.elapsed().as_millis() as u64, known, gpu, rss(proc.pid()).await, p);
             say(Progress::new("load", Some(pct), None));
         }
-        if healthy(port, own.is_some()).await {
+        if healthy(port, r).await {
             if let Some(name) = served(port).await {
                 _ = srv.served.set(name);
             }
@@ -724,6 +816,11 @@ async fn make_room(
             let plan = |free: &[u64], ram_b: u64| basalt_plan(m, free, ram_b);
             let planner = Planner { id, plan: &plan };
             ensure_room_on(basalt_need_b(m), in_use, None, false, Some(&planner), Some(&cards)).await
+        }
+        Runner::Fitq => {
+            let cards = blackwell(&pool()?.caps());
+            let planner = Planner { id, plan: &fitq_plan };
+            ensure_room_on(fitq_need_b(), in_use, None, false, Some(&planner), Some(&cards)).await
         }
         Runner::Strata(_) => {
             let usable = {
@@ -789,6 +886,22 @@ async fn spawn(
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
             proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await
         }
+        Runner::Fitq => {
+            let gpu = *on.first().ok_or("TensorFold: no Blackwell card placed")?;
+            let plan = room.and_then(|r| r.plan.as_ref()).ok_or("TensorFold: no plan")?;
+            let bin = fitq_bin().await.ok_or("TensorFold: tensorfold-native is gone")?;
+            let drafter = fitq_drafter(&g.path).await.ok_or("TensorFold: the drafter is gone")?;
+            let pack = Path::new(&g.path).parent().ok_or("TensorFold: a pack without its folder")?;
+            let profile = paths::home().join("engines/fitq/qwen4exp-40x256.prof");
+            if plan.hybrid {
+                let dir = profile.parent().unwrap_or(Path::new("."));
+                tokio::fs::create_dir_all(dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
+                tokio::fs::write(&profile, EXPERT_PROFILE).await.map_err(|e| format!("{}: {e}", profile.display()))?;
+            }
+            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), port);
+            let env = fitq_env(gpu, plan, &profile.to_string_lossy());
+            proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await
+        }
         Runner::Llama => {
             let mut a: Vec<String> =
                 ["-m", &g.path, "--host", "127.0.0.1", "--port", &port.to_string()].map(String::from).into();
@@ -814,6 +927,10 @@ async fn spawn(
         }
     }
 }
+
+/// The recipe's ranking of Qwen4-35B-A3B's experts, most used first: hybrid keeps the top of it on
+/// the card. Apache-2.0, from aktor-lab/Qwen4-TensorFold-FITQ (its license beside it).
+const EXPERT_PROFILE: &[u8] = include_bytes!("../assets/qwen4exp-40x256.prof");
 
 /// Without a plan (a header aipro cannot read, a Vulkan build): every layer on the GPUs, split by
 /// what each has left after its buffers.
@@ -922,17 +1039,18 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     };
     let mut models = vec![];
     for g in &on_disk {
-        if !is_basalt_pack(&g.path) && !lock(&KNOWN).contains_key(&(g.path.clone(), g.size_b)) {
+        if !is_pack(&g.path) && !lock(&KNOWN).contains_key(&(g.path.clone(), g.size_b)) {
             let g = g.clone();
             tokio::spawn(async move { layout_for(&g).await }); // read in the background
         }
         let id = format!("llama/{}", g.name);
         let r = runner_of(kind, &g.path, &caps).await;
-        if is_basalt_pack(&g.path) && !matches!(r, Runner::Basalt(_)) {
-            continue; // only Basalt reads it: not built here, or no Blackwell card
+        if is_pack(&g.path) && matches!(r, Runner::Llama) {
+            continue; // only its own engine reads it: not here, or no Blackwell card
         }
         let need_b = match r {
             Runner::Basalt(m) => basalt_need_b(m),
+            Runner::Fitq => fitq_need_b(),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
             Runner::Strata(_) => strata_need_b(g.size_b),
@@ -1111,29 +1229,29 @@ mod tests {
     fn basalt_only_on_blackwell_built_and_official() {
         let bw = caps(&[("0", "8.9"), ("1", "12.0")]);
         let ink = basalt_model(INKLING).unwrap();
-        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, true), Runner::Basalt(ink));
+        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, true, false), Runner::Basalt(ink));
         assert_eq!(blackwell(&bw), ["nvidia:1"], "placed on the Blackwell card only");
         // no Blackwell card (Ada, Hopper, GB10, an old driver's unknown cap): llama.cpp
         for c in [&[("0", "8.9")][..], &[("0", "9.0"), ("1", "12.1")], &[("0", "")], &[]] {
-            assert_eq!(runner(Kind::Cuda, INKLING, &caps(c), true, true), Runner::Llama, "{c:?}");
+            assert_eq!(runner(Kind::Cuda, INKLING, &caps(c), true, true, false), Runner::Llama, "{c:?}");
         }
-        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, false), Runner::Llama, "not built");
-        assert_eq!(runner(Kind::Vulkan, INKLING, &bw, true, true), Runner::Llama, "not CUDA");
+        assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, false, false), Runner::Llama, "not built");
+        assert_eq!(runner(Kind::Vulkan, INKLING, &bw, true, true, false), Runner::Llama, "not CUDA");
         let tune = "/m/Inkling-2-Mini-Heretic-Q4_K_M.gguf";
-        assert_eq!(runner(Kind::Cuda, tune, &bw, true, true), Runner::Llama, "a fine-tune is other weights");
+        assert_eq!(runner(Kind::Cuda, tune, &bw, true, true, false), Runner::Llama, "a fine-tune is other weights");
     }
 
     #[test]
     fn strata_for_its_files_when_built() {
         let any = caps(&[("0", "8.9")]);
         assert!(
-            matches!(runner(Kind::Cuda, FLASH, &any, true, false), Runner::Strata(m) if m.tag == "unsloth-ud-q4_k_xl")
+            matches!(runner(Kind::Cuda, FLASH, &any, true, false, false), Runner::Strata(m) if m.tag == "unsloth-ud-q4_k_xl")
         );
-        assert_eq!(runner(Kind::Cuda, FLASH, &any, false, true), Runner::Llama);
-        assert_eq!(runner(Kind::Cpu, FLASH, &any, true, true), Runner::Llama);
+        assert_eq!(runner(Kind::Cuda, FLASH, &any, false, true, false), Runner::Llama);
+        assert_eq!(runner(Kind::Cpu, FLASH, &any, true, true, false), Runner::Llama);
         let q4km = "/m/Qwen3.8-Flash-Next-Q4_K_M-00001-of-00004.gguf";
-        assert_eq!(runner(Kind::Cuda, q4km, &any, true, true), Runner::Llama, "no kernels for it");
-        assert_eq!(runner(Kind::Cuda, "/m/gemma-3-12b-it-Q8_0.gguf", &any, true, true), Runner::Llama);
+        assert_eq!(runner(Kind::Cuda, q4km, &any, true, true, false), Runner::Llama, "no kernels for it");
+        assert_eq!(runner(Kind::Cuda, "/m/gemma-3-12b-it-Q8_0.gguf", &any, true, true, false), Runner::Llama);
         assert_eq!((Runner::Basalt(basalt_model(INKLING).unwrap()).own(), Runner::Llama.own()), (Some("Basalt"), None));
     }
 
@@ -1152,14 +1270,27 @@ mod tests {
         let bw = caps(&[("0", "12.0"), ("1", "12.0")]);
         let q = basalt_model(QWEN4).unwrap();
         for k in [Kind::Cuda, Kind::Vulkan, Kind::Cpu] {
-            assert_eq!(runner(k, QWEN4, &bw, true, true), Runner::Basalt(q), "{k:?}");
+            assert_eq!(runner(k, QWEN4, &bw, true, true, false), Runner::Basalt(q), "{k:?}");
         }
-        assert_eq!(runner(Kind::Cuda, QWEN4, &bw, false, false), Runner::Llama, "not built: not listed");
-        assert_eq!(runner(Kind::Cuda, QWEN4, &caps(&[("0", "8.9")]), false, true), Runner::Llama);
+        assert_eq!(runner(Kind::Cuda, QWEN4, &bw, false, false, false), Runner::Llama, "not built: not listed");
+        assert_eq!(runner(Kind::Cuda, QWEN4, &caps(&[("0", "8.9")]), false, true, false), Runner::Llama);
         assert_eq!(basalt_pack(q, QWEN4), PathBuf::from(QWEN4), "the file is the pack");
         assert!(
             basalt_pack(basalt_model(INKLING).unwrap(), INKLING).ends_with("packs/Inkling-2-Mini-NVFP4-MX8.basalt")
         );
+    }
+
+    #[test]
+    fn fitq_pack_is_tensorfolds_on_blackwell_with_engine_and_drafter() {
+        let pack = "/opt/models/fitq/Swift-Qwen4-35B-A3B-Uncensored-Heretic-FITQ-4.00bpw/model.fitq";
+        let bw = caps(&[("0", "8.9"), ("1", "12.0")]);
+        for k in [Kind::Cuda, Kind::Vulkan, Kind::Cpu] {
+            assert_eq!(runner(k, pack, &bw, true, true, true), Runner::Fitq, "{k:?}: llama.cpp can't read it");
+        }
+        assert_eq!(runner(Kind::Cuda, pack, &bw, true, true, false), Runner::Llama, "no engine: not listed");
+        assert_eq!(runner(Kind::Cuda, pack, &caps(&[("0", "8.9")]), true, true, true), Runner::Llama, "no Blackwell");
+        assert!(is_pack(pack) && !is_pack("/m/x.gguf"));
+        assert_eq!((Runner::Fitq.own(), ctx_for("llama/x", pack)), (Some("TensorFold"), 32_768));
     }
 
     #[test]

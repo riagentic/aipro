@@ -1,9 +1,10 @@
 //! aipro's pure hardware and model-runner rules: the VRAM reserve policy,
-//! GGUF headers, llama.cpp placement, Strata and Basalt, the CPU reserve,
+//! GGUF headers, llama.cpp placement, Strata, Basalt and FITQ, the CPU reserve,
 //! request speed. No I/O: facts in, decisions out.
 
 pub mod basalt;
 pub mod cpu;
+pub mod fitq;
 pub mod gguf;
 pub mod hw;
 pub mod llama_plan;
