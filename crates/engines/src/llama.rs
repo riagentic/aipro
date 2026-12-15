@@ -29,7 +29,8 @@ use aipro_runners::basalt::{
     BasaltModel, basalt_args, basalt_cards, basalt_model, basalt_need_b, basalt_plan, is_basalt_pack,
 };
 use aipro_runners::fitq::{
-    CONTEXT as FITQ_CONTEXT, DRAFTER, fitq_args, fitq_env, fitq_healthy, fitq_need_b, fitq_pack, fitq_plan,
+    CONTEXT as FITQ_CONTEXT, DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, fitq_args, fitq_env, fitq_healthy, fitq_need_b,
+    fitq_pack, fitq_plan, fitq_run,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
@@ -63,20 +64,29 @@ fn engine_dir() -> PathBuf {
 static BUILDS: LazyLock<PathBuf> =
     LazyLock::new(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".llama-master/data/files/builds"));
 
-/// Coding and reasoning get 64K tokens (agents send whole files) — measured to stay inside the
-/// need estimate: Qwen3.8 27B Q4 20.9 GB of 21.2. Every other model 16K: Hy-MT2 at 64K no longer
-/// fits one GPU, gemma-3 12B outgrows its estimate. A Strata model (Flash-Next: the
-/// coding/reasoning "best") gets it too: Strata is tuned to 64K, and its cache is sized for that
-/// ask; a Basalt one takes its own (`BasaltModel::ctx`).
+/// The coding model asks for 512K tokens (agents send whole repos): each engine takes the most it
+/// can (TensorFold and Strata 256K, a GGUF its trained window, llama.cpp's ladder halves it when it
+/// runs out of memory). It is loaded at that once and serves shorter asks as they come, never
+/// restarted for them. Reasoning gets 64K; every other model 16K: Hy-MT2 at 64K no longer fits one
+/// GPU, gemma-3 12B outgrows its estimate. A Strata model (Flash-Next: the reasoning "best") gets
+/// 64K too: Strata is tuned to it; a Basalt one takes its own (`BasaltModel::ctx`); a FITQ pack
+/// that is not the coding model the recipe's 32K.
+const CODE_CTX: u64 = 524_288;
 fn ctx_for(id: &str, path: &str) -> u64 {
     if let Some(m) = basalt_model(path) {
         return m.ctx;
     }
+    let code = recommended(TaskId::TextCode) == Some(id);
     if fitq_pack(path).is_some() {
-        return FITQ_CONTEXT;
+        return if code { CODE_CTX.min(FITQ_MAX_CONTEXT) } else { FITQ_CONTEXT };
     }
-    let long = [TaskId::TextCode, TaskId::TextReason].into_iter().any(|t| recommended(t) == Some(id));
-    if long || strata_model(path).is_some() { 65_536 } else { 16_384 }
+    if code {
+        CODE_CTX
+    } else if recommended(TaskId::TextReason) == Some(id) || strata_model(path).is_some() {
+        65_536
+    } else {
+        16_384
+    }
 }
 
 // ── runners ───────────────────────────────────────────────────────────
@@ -819,7 +829,8 @@ async fn make_room(
         }
         Runner::Fitq => {
             let cards = blackwell(&pool()?.caps());
-            let planner = Planner { id, plan: &fitq_plan };
+            let plan = move |free: &[u64], ram_b: u64| fitq_plan(free, ram_b, fit.ctx);
+            let planner = Planner { id, plan: &plan };
             ensure_room_on(fitq_need_b(), in_use, None, false, Some(&planner), Some(&cards)).await
         }
         Runner::Strata(_) => {
@@ -898,8 +909,9 @@ async fn spawn(
                 tokio::fs::create_dir_all(dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
                 tokio::fs::write(&profile, EXPERT_PROFILE).await.map_err(|e| format!("{}: {e}", profile.display()))?;
             }
-            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), port);
-            let env = fitq_env(gpu, plan, &profile.to_string_lossy());
+            let (ctx, lines) = fitq_run(plan, fit.ctx);
+            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), ctx, port);
+            let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy());
             proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await
         }
         Runner::Llama => {
@@ -1258,7 +1270,7 @@ mod tests {
     #[test]
     fn contexts() {
         assert_eq!(ctx_for("llama/Qwen3.8-27B-UD-Q4_K_XL", "/m/x.gguf"), 16_384, "no longer the coding default");
-        assert_eq!(ctx_for(recommended(TaskId::TextReason).unwrap(), "/m/x.gguf"), 65_536);
+        assert_eq!(ctx_for(recommended(TaskId::TextCode).unwrap(), "/m/x.gguf"), 524_288, "a GGUF: its window clamps");
         assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384);
         assert_eq!(ctx_for("llama/x", FLASH), 65_536);
         assert_eq!(ctx_for("llama/x", INKLING), 65_536);
@@ -1291,6 +1303,8 @@ mod tests {
         assert_eq!(runner(Kind::Cuda, pack, &caps(&[("0", "8.9")]), true, true, true), Runner::Llama, "no Blackwell");
         assert!(is_pack(pack) && !is_pack("/m/x.gguf"));
         assert_eq!((Runner::Fitq.own(), ctx_for("llama/x", pack)), (Some("TensorFold"), 32_768));
+        let code = recommended(TaskId::TextCode).unwrap();
+        assert_eq!(ctx_for(code, pack), 262_144, "the coding model: the engine's most");
     }
 
     #[test]
