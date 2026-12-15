@@ -30,7 +30,7 @@ use aipro_runners::basalt::{
 };
 use aipro_runners::fitq::{
     CONTEXT as FITQ_CONTEXT, DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, fitq_args, fitq_env, fitq_healthy, fitq_need_b,
-    fitq_pack, fitq_plan, fitq_run,
+    fitq_pack, fitq_plan, fitq_run, fitq_sees,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
@@ -44,6 +44,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::acquire::entries;
+use crate::cublas::{cublas13, lib_path};
 use crate::download::{download, downloading, fetch_entry, untar};
 use crate::engines::Engine;
 use crate::events::event;
@@ -156,7 +157,7 @@ async fn basalt_packs() -> Vec<Gguf> {
             }
             let name = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let quant = name.rsplit('-').next().unwrap_or("").to_string();
-            out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant });
+            out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant, sees: true });
         }
     }
     out
@@ -222,7 +223,9 @@ async fn fitq_packs() -> Vec<Gguf> {
             let Some(name) = fitq_pack(&path).map(String::from) else { continue };
             let real = tokio::fs::canonicalize(&f.path).await.unwrap_or_else(|_| f.path.clone());
             if seen.insert(real) {
-                out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant: "FITQ".into() });
+                let config = f.path.with_file_name("config.json");
+                let sees = tokio::fs::read_to_string(config).await.is_ok_and(|c| fitq_sees(&c));
+                out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant: "FITQ".into(), sees });
             }
         }
     }
@@ -515,8 +518,7 @@ static GGUFS: LazyLock<StoreScan<Vec<Gguf>, Scan>> = LazyLock::new(|| {
 });
 
 fn tasks_for(g: &Gguf) -> Vec<Cap> {
-    // a Basalt pack reads images itself (`--vision dynamic`)
-    let caps: &[&str] = if g.mmproj.is_some() || is_basalt_pack(&g.path) { &["vision"] } else { &[] };
+    let caps: &[&str] = if g.mmproj.is_some() || g.sees { &["vision"] } else { &[] };
     tasks_of(&g.name, caps).into_iter().filter(|t| SERVED.contains(t)).collect()
 }
 
@@ -829,9 +831,10 @@ async fn make_room(
         }
         Runner::Fitq => {
             let cards = blackwell(&pool()?.caps());
-            let plan = move |free: &[u64], ram_b: u64| fitq_plan(free, ram_b, fit.ctx);
+            let sees = load.g.sees;
+            let plan = move |free: &[u64], ram_b: u64| fitq_plan(free, ram_b, fit.ctx, sees);
             let planner = Planner { id, plan: &plan };
-            ensure_room_on(fitq_need_b(), in_use, None, false, Some(&planner), Some(&cards)).await
+            ensure_room_on(fitq_need_b(sees), in_use, None, false, Some(&planner), Some(&cards)).await
         }
         Runner::Strata(_) => {
             let usable = {
@@ -909,9 +912,18 @@ async fn spawn(
                 tokio::fs::create_dir_all(dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
                 tokio::fs::write(&profile, EXPERT_PROFILE).await.map_err(|e| format!("{}: {e}", profile.display()))?;
             }
-            let (ctx, lines) = fitq_run(plan, fit.ctx);
-            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), ctx, port);
-            let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy());
+            let (ctx, lines) = fitq_run(plan, fit.ctx, g.sees);
+            // its image tower needs cuBLASLt 13: without it, text only (the room stays kept)
+            let libs = match g.sees.then_some(cublas13().await) {
+                Some(Ok(dir)) => Some(lib_path(&dir, std::env::var("LD_LIBRARY_PATH").ok().as_deref())),
+                Some(Err(e)) => {
+                    event(&format!("llama/{}", g.name), EvKind::Failed, &format!("images off: {e}"));
+                    None
+                }
+                None => None,
+            };
+            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), ctx, port, libs.is_some());
+            let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy(), libs.as_deref());
             proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await
         }
         Runner::Llama => {
@@ -1062,7 +1074,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         }
         let need_b = match r {
             Runner::Basalt(m) => basalt_need_b(m),
-            Runner::Fitq => fitq_need_b(),
+            Runner::Fitq => fitq_need_b(g.sees),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
             Runner::Strata(_) => strata_need_b(g.size_b),
@@ -1390,6 +1402,7 @@ mod tests {
             size_b,
             mmproj: None,
             quant: String::new(),
+            sees: false,
         };
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         assert_eq!(rt.block_on(layout_for(&g(4))), None, "a shard that ends mid-header has no layout");

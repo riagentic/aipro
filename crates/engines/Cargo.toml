@@ -18,6 +18,9 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "proce
 reqwest.workspace = true
 libc.workspace = true
 include_dir.workspace = true
+sha2.workspace = true
+# reads NVIDIA's cuBLAS wheel (already in the build through aio-rs)
+zip = { version = "9.8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread"] }

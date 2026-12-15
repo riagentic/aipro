@@ -368,6 +368,9 @@ pub struct Gguf {
     /// Vision adapter in the same folder.
     pub mmproj: Option<String>,
     pub quant: String,
+    /// Reads images itself, no adapter (a Basalt pack, a FITQ pack with its vision tower).
+    #[serde(default)]
+    pub sees: bool,
 }
 
 static MMPROJ: LazyLock<Regex> = LazyLock::new(|| re("(?i)mmproj"));
@@ -396,7 +399,7 @@ pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
         let shard = SHARD.captures(stem).map(|c| (c[1].to_string(), c[2].parse::<i64>().unwrap_or(0)));
         let name = SHARD.replace(stem, "").into_owned();
         let i = out.iter().position(|g| g.name == name).unwrap_or_else(|| {
-            out.push(Gguf { quant: quant_of(&name), name, path: String::new(), size_b: 0, mmproj: None });
+            out.push(Gguf { quant: quant_of(&name), name, path: String::new(), size_b: 0, mmproj: None, sees: false });
             missing.push(shard.as_ref().map_or(0, |s| s.1));
             out.len() - 1
         });

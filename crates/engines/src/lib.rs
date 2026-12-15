@@ -8,6 +8,7 @@
 
 pub mod acquire;
 pub mod colorize;
+mod cublas;
 pub mod download;
 pub mod engines;
 pub mod events;
