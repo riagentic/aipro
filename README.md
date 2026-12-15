@@ -11,7 +11,7 @@ ax build aipro --android     # signed APKs for a phone
 ax release aipro             # a signed release for its users' updates
 ```
 
-Cargo.toml takes aio-rs at a release tag (v0.6.6): a clone builds as it is. `ax pin` says which; `ax pin <version>` (or `main`, `latest`,
+Cargo.toml takes aio-rs at a release tag (v0.7.2): a clone builds as it is. `ax pin` says which; `ax pin <version>` (or `main`, `latest`,
 an aio-rs checkout's folder) moves the app to another.
 Needs: `ax` (aio-rs's install script, or `cargo install --locked --git https://github.com/riagentic/aio-rs aio-rs-cli`),
 then `ax setup` once per machine.
@@ -21,4 +21,4 @@ Its version is `[app] version` (major.minor) in aio.toml; each build is
 More targets in one `ax build`: `[build] targets` in aio.toml.
 
 The app is `src/lib.rs`; `app/` is its launcher; aio.toml its one config.
-The guide: https://github.com/riagentic/aio-rs/blob/v0.6.6/docs/README.md
+The guide: https://github.com/riagentic/aio-rs/blob/v0.7.2/docs/README.md
