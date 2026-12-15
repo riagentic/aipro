@@ -55,6 +55,8 @@ pub struct Pool {
     pub fits: BTreeMap<String, Fit>,
     /// What aipro did with its models, newest last.
     pub events: Vec<Ev>,
+    /// When Activity was last cleared, epoch ms: requests that ended before it are not in it.
+    pub cleared: u64,
     #[transient]
     pub error: Option<String>,
 }
@@ -74,6 +76,7 @@ impl Default for Pool {
             loaded_at: BTreeMap::new(),
             fits: BTreeMap::new(),
             events: vec![],
+            cleared: 0,
             error: None,
         }
     }
@@ -329,6 +332,13 @@ impl Pool {
             Some(f) => _ = self.fits.insert(model_id, f),
             None => _ = self.fits.remove(&model_id),
         }
+    }
+
+    /// Clear Activity: the model events go, and requests that ended by now no longer show in it
+    /// (they stay in Requests).
+    pub fn clear_activity(&mut self, cx: &Cx) {
+        self.events.clear();
+        self.cleared = cx.now().max(0) as u64;
     }
 
     /// VRAM this GPU keeps free for the OS, monitors and other programs.

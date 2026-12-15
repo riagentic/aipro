@@ -5,6 +5,7 @@ pub mod cells;
 pub mod fmt;
 pub mod live;
 pub mod parts;
+pub mod rail;
 
 mod apps;
 mod defaults;
@@ -97,6 +98,7 @@ pub fn App() -> View {
                     None => {}
                 }
             }
+            rail::Rail {}
         }
     }
 }

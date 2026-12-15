@@ -155,7 +155,7 @@ fn remote_now(ui: &mut TestUi) -> Arc<Remote> {
 #[test]
 fn overview_then_tasks_use_a_model_and_back_to_auto() {
     let mut ui = panel(seed_pool());
-    ui.until_contains("css=.main", "VRAM · all GPUs");
+    ui.until_contains("css=.rail", "VRAM · all GPUs");
     assert!(ui.present("load"), "load chart behind the numbers");
     assert_eq!(ui.text("css=.main h1"), "Overview");
     ui.click("tab-tasks");
@@ -266,6 +266,48 @@ fn settings_gpu_reserve_defaults_to_4_gb_on_a_display_gpu() {
     ui.select("max-wait", "3600000");
     took(&mut ui);
     assert_eq!(broker_now(&mut ui).max_wait_ms, 3_600_000);
+}
+
+#[test]
+fn the_right_bar_shows_speeds_and_each_gpus_memory_on_every_tab() {
+    let mut running = req("r1", "opencode", Status::Active, "");
+    (running.task, running.phase, running.rate, running.unit) =
+        (Some(Task::Id(TaskId::TextCode)), "generate".into(), 42.4, "tok/s".into());
+    let mut done = req("r0", "opencode", Status::Done, "");
+    done.prefill = Some(3000.0);
+    let mut older = req("r-1", "opencode", Status::Done, "");
+    older.prefill = Some(1000.0);
+    let b = Broker { reqs: vec![older, done, running], ..Broker::default() };
+    let mut ui = mount(seed_pool(), b, Remote::default());
+    for tab in ["tab-overview", "tab-settings"] {
+        ui.click(tab);
+        ui.until_contains("rail-gen-rate", "42 tok/s");
+        assert_eq!(ui.text("rail-prefill"), "3000 tok/s · avg 2000");
+        assert!(ui.text("rail-cpu").contains("5%"));
+        assert!(ui.text("rail-gpu-0").contains("Desktop & display"), "{}", ui.text("rail-gpu-0"));
+        assert!(ui.text("rail-gpu-0").contains("🖥️"), "the monitor's GPU says so");
+    }
+}
+
+#[test]
+fn activity_merges_model_events_and_finished_requests_and_clears() {
+    let mut p = seed_pool();
+    let ev = |at, text: &str| aipro_pick::events::Ev {
+        at,
+        model: "llama/m".into(),
+        kind: aipro_pick::events::EvKind::Loaded,
+        text: text.into(),
+    };
+    p.events = vec![ev(epoch_ms() - 5_000, "loaded on GPU 0")];
+    let b = Broker { reqs: vec![req("r1", "opencode", Status::Done, "")], ..Broker::default() };
+    let mut ui = mount(p, b, Remote::default());
+    ui.until_contains("css=.main", "loaded on GPU 0");
+    assert!(shows(&mut ui, "opencode"), "a finished request in Activity");
+    assert!(!ui.text("css=.main").contains("Latest"), "one list, not two");
+    ui.click("clear-activity");
+    took(&mut ui);
+    ui.until_contains("css=.main", "Nothing yet");
+    assert!(pool_now(&mut ui).events.is_empty() && pool_now(&mut ui).cleared > 0);
 }
 
 #[test]
