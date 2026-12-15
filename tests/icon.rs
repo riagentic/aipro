@@ -31,6 +31,7 @@ fn running(id: &str, model: &str) -> Req {
         steps: None,
         mode: None,
         mode_detail: None,
+        prefill: None,
     }
 }
 

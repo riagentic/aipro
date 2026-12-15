@@ -309,6 +309,7 @@ pub struct Prog {
     pub rate: Option<f64>,
     pub avg: Option<f64>,
     pub unit: Option<String>,
+    pub prefill: Option<f64>,
 }
 
 impl Prog {
@@ -320,6 +321,7 @@ impl Prog {
             rate: p.rate,
             avg: p.avg,
             unit: p.unit.clone(),
+            prefill: p.prefill,
         }
     }
     fn onto(self, r: &mut Req) {
@@ -329,6 +331,7 @@ impl Prog {
         r.rate = self.rate.unwrap_or(r.rate);
         r.avg = self.avg.unwrap_or(r.avg);
         r.unit = self.unit.unwrap_or_else(|| r.unit.clone());
+        r.prefill = self.prefill.or(r.prefill);
     }
 }
 
@@ -564,6 +567,7 @@ impl Broker {
             steps: None,
             mode: None,
             mode_detail: None,
+            prefill: None,
         };
         self.add(r, at);
         self.app(who, at).refused += 1;
@@ -695,6 +699,7 @@ impl Broker {
             steps: None,
             mode: None,
             mode_detail: None,
+            prefill: None,
         };
         self.add(row, start);
         if let Some(x) = self.leases.iter_mut().find(|x| x.id == l.id) {

@@ -562,6 +562,9 @@ pub struct Req {
     pub mode: Option<Mode>,
     #[serde(rename = "modeDetail", skip_serializing_if = "Option::is_none")]
     pub mode_detail: Option<String>,
+    /// A text run's prompt reading speed, tok/s (its prompt over the time to its first token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill: Option<f64>,
 }
 
 /// A file aipro wrote (in ~/.aipro/outputs) — the app copies or moves it.
@@ -618,6 +621,9 @@ pub struct Progress {
     /// E.g. "2 cards", "layer by layer from RAM".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode_detail: Option<String>,
+    /// Text: how fast the prompt was read, tok/s.
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "js::opt")]
+    pub prefill: Option<f64>,
 }
 
 str_enum! {

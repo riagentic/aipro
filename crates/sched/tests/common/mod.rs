@@ -26,6 +26,7 @@ pub fn req(id: &str, app: &str, model: &str, status: Status, end: u64, at: u64) 
         steps: None,
         mode: None,
         mode_detail: None,
+        prefill: None,
     }
 }
 

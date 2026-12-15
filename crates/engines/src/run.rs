@@ -133,6 +133,9 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
         let text = res.text().await.unwrap_or_default();
         return Err(format!("{status} {}", text.chars().take(300).collect::<String>()));
     }
+    // Prefill: the prompt's tokens over the time to the first token.
+    let sent = now_ms();
+    let (mut first, mut prompt) = (None::<u64>, 0u64);
     let mut sp = Speedo::default();
     let mut buf: Vec<u8> = vec![];
     let mut text = String::new();
@@ -141,7 +144,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
     // The stream says it ended: `[DONE]`, or a choice's finish. A connection that merely goes
     // quiet is an engine that died mid-answer, not a short answer.
     let mut done = false;
-    let say = |sp: &Speedo, phase: Option<&str>, rate: Option<f64>| {
+    let say = |sp: &Speedo, phase: Option<&str>, rate: Option<f64>, prefill: Option<f64>| {
         let s = sp.read(now_ms());
         let p = aipro_contract::Progress {
             phase: phase.map(String::from),
@@ -149,6 +152,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             avg: Some(s.avg),
             unit: Some("tok/s".into()),
             note: Some(format!("{} tokens", sp.total())),
+            prefill,
             ..Default::default()
         };
         (ctx.progress)(Progress { p, fits_gpu: None });
@@ -175,6 +179,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             let some = |k: &str| d[k].as_str().is_some_and(|s| !s.is_empty());
             if some("content") || some("reasoning_content") || some("reasoning") {
                 sp.add(now_ms(), 1);
+                first.get_or_insert_with(now_ms);
             }
             if let Some(c) = d["content"].as_str().filter(|c| !c.is_empty()) {
                 text += c;
@@ -183,15 +188,17 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             if let Some(ts) = d["tool_calls"].as_array() {
                 ts.iter().for_each(|t| add_call(&mut calls, t));
                 sp.add(now_ms(), 1);
+                first.get_or_insert_with(now_ms);
             }
             sp.set_total(j["usage"]["completion_tokens"].as_u64().unwrap_or(0));
+            prompt = j["usage"]["prompt_tokens"].as_u64().unwrap_or(prompt);
         }
         if sp.total() > 0 && now_ms() - shown > 300 {
             shown = now_ms();
-            say(&sp, Some("generate"), None);
+            say(&sp, Some("generate"), None, None);
         }
     }
-    say(&sp, None, Some(0.0));
+    say(&sp, None, Some(0.0), first.and_then(|f| prefill_rate(prompt, f - sent)));
     if !done {
         return Err(format!("the answer was cut short: the engine stopped after {} tokens", sp.total()));
     }
@@ -200,6 +207,11 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
         message["tool_calls"] = json!(calls);
     }
     Ok(json!({ "choices": [{ "message": message }] }))
+}
+
+/// Prompt tokens read per second, given the time to the first token; None without a count.
+fn prefill_rate(prompt: u64, ms: u64) -> Option<f64> {
+    (prompt > 0).then(|| prompt as f64 * 1000.0 / ms.max(1) as f64)
 }
 
 /// A streamed tool-call piece into its call: the first piece of index i brings id and name, the

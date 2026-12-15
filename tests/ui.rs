@@ -93,6 +93,7 @@ fn req(id: &str, app: &str, status: Status, note: &str) -> Req {
         steps: None,
         mode: None,
         mode_detail: None,
+        prefill: None,
     }
 }
 

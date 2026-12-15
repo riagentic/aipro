@@ -434,6 +434,7 @@ fn req(id: &str, app: &str) -> Req {
         steps: None,
         mode: None,
         mode_detail: None,
+        prefill: None,
     }
 }
 
