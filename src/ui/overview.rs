@@ -1,17 +1,14 @@
 //! Overview: the machine at a glance. What runs, memory, what is loaded.
 use aio::ui::prelude::*;
-use aipro_pick::events::{Ev, EvKind, place_text};
+use aipro_pick::events::{Ev, EvKind};
 use aipro_pick::glow::short_name;
-use aipro_pick::models::{Model, Phase};
 use aipro_sched::linger::lingering;
 use aipro_sched::load::{LOAD_MINUTES, load_per_minute};
 
 use super::cells::{broker, pool};
-use super::fmt::{ago, dur, fixed, gb};
-use super::live::{
-    NOW, apps_live, by_id, ids, in_memory, is_live, is_queued, is_running, last_used, now_text, refused_since,
-};
-use super::parts::{Dot, Empty, Group, ModeTag, Page, Tag};
+use super::fmt::{ago, fixed, gb};
+use super::live::{NOW, apps_live, by_id, ids, is_live, is_queued, now_text, refused_since};
+use super::parts::{Dot, Empty, Group, Page, Tag};
 use super::requests::ReqRow;
 
 #[component]
@@ -51,50 +48,6 @@ fn LoadChart(load: Vec<f64>, peak: f64) -> View {
             }
             span { class: "load-y dim", style: "top: 0", "100%" }
             span { class: "load-y dim", style: "top: 50%", "50%" }
-        }
-    }
-}
-
-/// What a model in memory does, and whether it does anything.
-fn doing(
-    m: &Model,
-    reqs: &[aipro_contract::Req],
-    load_ms: &std::collections::BTreeMap<String, u64>,
-    now: u64,
-) -> (String, bool) {
-    let serving = reqs.iter().filter(|r| is_running(r) && r.model == m.id).count();
-    let text = match m.phase {
-        Some(Phase::Loading) => {
-            let eta =
-                load_ms.get(&m.id).copied().filter(|&e| e > 0).map_or(String::new(), |e| format!(" of ~{}", dur(e)));
-            format!("loading · {}{eta}", dur(now.saturating_sub(m.since.unwrap_or(now))))
-        }
-        Some(Phase::Unloading) => "unloading".into(),
-        None if serving > 0 => format!("{serving} running"),
-        None => match last_used(reqs, &m.id, now) {
-            0 => "idle".into(),
-            at => format!("idle · used {}", ago(at, now)),
-        },
-    };
-    (text, m.phase.is_some() || serving > 0)
-}
-
-/// One model in memory: where it runs, and what it is doing.
-#[component]
-fn ModelRow(m: Option<Model>) -> View {
-    let Some(m) = m else { return rsx! {} };
-    let (reqs, load_ms) = (broker::part(|b| &b.reqs), broker::part(|b| &b.load_ms));
-    let place = place_text(&Model { mode: None, ..m.clone() });
-    let m2 = m.clone();
-    rsx! {
-        div { class: "row",
-            span { class: "mono ell grow", title: "{m.id}", {short_name(&m.name)} }
-            ModeTag { mode: m.mode, ram_b: m.ram_b }
-            span { class: "dim small", "{place}" }
-            {
-                let (text, on) = reqs.with(|r| load_ms.with(|l| doing(&m2, r, l, NOW.get())));
-                rsx! { span { class: if on { "small" } else { "small dim" }, "{text}" } }
-            }
         }
     }
 }
@@ -169,7 +122,6 @@ pub fn Overview() -> View {
     let load = memo(move || reqs.with(|r| load_kept.with(|k| load_per_minute(r, NOW.get(), k.clone(), LOAD_MINUTES))));
     let peak = memo(move || load.with(|l| l.iter().copied().fold(1.0, f64::max)));
     let now = memo(move || models.with(|m| reqs.with(|r| load_ms.with(|l| now_text(m, r, l, NOW.get())))));
-    let mem = memo(move || models.with(|m| in_memory(m).cloned().collect::<Vec<_>>()));
     let queue = memo(move || reqs.with(|r| r.iter().filter(|r| is_queued(r)).cloned().collect::<Vec<_>>()));
     let shown = memo(move || {
         reqs.with(|r| lingering(r, NOW.get()).into_iter().map(|s| (s.r.clone(), s.fading)).collect::<Vec<_>>())
@@ -205,16 +157,6 @@ pub fn Overview() -> View {
             Group {
                 div { class: "row now", "data-t": "now",
                     Dot { tone: now.with(|n| n.1), {now.with(|n| n.0.clone())} }
-                }
-            }
-
-            Group { title: "Models in memory",
-                if mem.with(Vec::is_empty) {
-                    Empty { "None — models load on the first request." }
-                } else {
-                    for id in mem.with(|m| ids(m, |m| &m.id)) {
-                        ModelRow { key: "{id}", m: mem.with(|m| by_id(m, &id, |m| &m.id)) }
-                    }
                 }
             }
 

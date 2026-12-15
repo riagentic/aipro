@@ -314,7 +314,7 @@ fn activity_merges_model_events_and_finished_requests_and_clears() {
 fn every_tab_renders() {
     let mut ui = panel(seed_pool());
     for (tab, title, text) in [
-        ("tab-overview", "Overview", "Models in memory"),
+        ("tab-overview", "Overview", "Activity"),
         ("tab-requests", "Requests", "No requests here yet."),
         ("tab-tasks", "Tasks", "Translate"),
         ("tab-default models", "Default Models", "Recommended — "),

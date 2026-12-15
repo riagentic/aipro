@@ -164,6 +164,9 @@ select {
 .vs.desk { background: var(--grey); }
 .vs.rsv { background: repeating-linear-gradient(135deg, var(--track) 0 3px, transparent 3px 6px); }
 .vs.free { background: transparent; }
+.rail-model { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; border-top: .5px solid var(--line); }
+.rail-model:first-of-type { border-top: 0; }
+.rail-model .pill { font-size: 11px; font-weight: 600; letter-spacing: .02em; }
 .vlegend { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
 .vl { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .vl i.vs { width: 8px; height: 8px; border-radius: 2px; flex: none; }

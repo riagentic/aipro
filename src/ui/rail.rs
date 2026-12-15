@@ -6,8 +6,15 @@ use aipro_runners::hw::{Gpu, Holder, Hw, Reserves, Who, reserve_of, vram_total, 
 
 use super::cells::{broker, pool};
 use super::fmt::{fixed, gb, pct};
-use super::live::{holders, is_running};
-use super::parts::heat;
+use std::collections::BTreeMap;
+
+use aipro_pick::events::place_text;
+use aipro_pick::glow::short_name;
+use aipro_pick::models::{Model, Phase};
+
+use super::fmt::{ago, dur};
+use super::live::{NOW, by_id, holders, ids, in_memory, is_running, last_used};
+use super::parts::{ModeTag, heat};
 
 /// Samples kept: 4 minutes at the pool's 2 s probe.
 pub const KEEP: usize = 120;
@@ -114,6 +121,62 @@ pub fn slices(g: &Gpu, hs: &[Holder], reserves: &Reserves) -> Vec<Slice> {
     v
 }
 
+/// A model in memory's state, as a word and its tone.
+pub fn state(m: &Model, reqs: &[Req]) -> (&'static str, &'static str) {
+    match m.phase {
+        Some(Phase::Loading) => ("LOADING", "orange"),
+        Some(Phase::Unloading) => ("UNLOADING", "grey"),
+        None if reqs.iter().any(|r| is_running(r) && r.model == m.id) => ("PROCESSING", "blue"),
+        None => ("IDLE", "green"),
+    }
+}
+
+/// What a model in memory does, in words: how long it has loaded (of its usual), how many it
+/// serves, when it was last used.
+fn doing(m: &Model, reqs: &[Req], load_ms: &BTreeMap<String, u64>, now: u64) -> String {
+    let serving = reqs.iter().filter(|r| is_running(r) && r.model == m.id).count();
+    match m.phase {
+        Some(Phase::Loading) => {
+            let eta =
+                load_ms.get(&m.id).copied().filter(|&e| e > 0).map_or(String::new(), |e| format!(" of ~{}", dur(e)));
+            format!("{}{eta}", dur(now.saturating_sub(m.since.unwrap_or(now))))
+        }
+        Some(Phase::Unloading) => String::new(),
+        None if serving > 0 => format!("{serving} running"),
+        None => match last_used(reqs, &m.id, now) {
+            0 => String::new(),
+            at => format!("used {}", ago(at, now)),
+        },
+    }
+}
+
+/// One model in memory: its state, where it runs, what it does.
+#[component]
+fn ModelRow(m: Option<Model>) -> View {
+    let Some(m) = m else { return rsx! {} };
+    let (reqs, load_ms) = (broker::part(|b| &b.reqs), broker::part(|b| &b.load_ms));
+    let place = place_text(&Model { mode: None, ..m.clone() });
+    let (m2, m3) = (m.clone(), m.clone());
+    rsx! {
+        div { class: "rail-model", "data-t": "rail-model",
+            div { class: "rail-h small",
+                span { class: "mono ell", title: "{m.id}", {short_name(&m.name)} }
+                {
+                    let (word, tone) = reqs.with(|r| state(&m2, r));
+                    rsx! { span { class: "pill {tone}", i {} "{word}" } }
+                }
+            }
+            div { class: "rail-h small dim",
+                span { class: "ell",
+                    ModeTag { mode: m.mode, ram_b: m.ram_b }
+                    " {place}"
+                }
+                span { class: "num", {reqs.with(|r| load_ms.with(|l| doing(&m3, r, l, NOW.get())))} }
+            }
+        }
+    }
+}
+
 #[component]
 fn Spark(path: Prop<String>, #[props(default = "")] tone: &'static str) -> View {
     rsx! {
@@ -178,7 +241,8 @@ fn GpuCard(id: String, i: usize) -> View {
 
 #[component]
 pub fn Rail() -> View {
-    let (hw, reqs) = (pool::part(|p| &p.hw), broker::part(|b| &b.reqs));
+    let (hw, reqs, models) = (pool::part(|p| &p.hw), broker::part(|b| &b.reqs), pool::part(|p| &p.models));
+    let mem = memo(move || models.with(|m| in_memory(m).cloned().collect::<Vec<_>>()));
     // One sample per probe (the hardware changes every 2 s); the requests read as they are then.
     effect(move || {
         let h: Hw = hw.get();
@@ -226,6 +290,16 @@ pub fn Rail() -> View {
                 }
                 div { class: "meter-t mini", div { class: heat(vram.get()), style: "width: {vram}%" } }
             }
+            section { class: "rail-card", "data-t": "rail-models",
+                div { class: "rail-h", span { "Models" } span { class: "num dim", {mem.with(|m| m.len().to_string())} } }
+                if mem.with(Vec::is_empty) {
+                    div { class: "dim small", "None loaded — they load on the first request." }
+                } else {
+                    for id in mem.with(|m| ids(m, |m| &m.id)) {
+                        ModelRow { key: "{id}", m: mem.with(|m| by_id(m, &id, |m| &m.id)) }
+                    }
+                }
+            }
             for (i, id) in hw.with(|h| h.gpus.iter().map(|g| g.id.clone()).collect::<Vec<_>>()).into_iter().enumerate() {
                 GpuCard { key: "{id}", id: id.clone(), i }
             }
@@ -252,6 +326,41 @@ mod tests {
         assert_eq!(card_label(&g("nvidia:0", "NVIDIA RTX PRO 4000", true)), "GPU 0 🖥️ · RTX PRO 4000");
         assert_eq!(card_label(&g("nvidia:1", "NVIDIA RTX PRO 4000", false)), "GPU 1 · RTX PRO 4000");
         assert!(!card_label(&g("amd:card1", "GPU", false)).contains("card1"));
+    }
+
+    #[test]
+    fn a_models_state() {
+        use aipro_contract::{Status, Task, TaskId};
+        let mut m = Model::new("m", aipro_pick::models::RuntimeId::Ollama, true);
+        assert_eq!(state(&m, &[]).0, "IDLE");
+        let r = Req {
+            id: "r".into(),
+            app: "a".into(),
+            task: Some(Task::Id(TaskId::TextCode)),
+            model: m.id.clone(),
+            status: Status::Active,
+            pct: -1.0,
+            phase: "generate".into(),
+            note: String::new(),
+            rate: 1.0,
+            avg: 1.0,
+            unit: "tok/s".into(),
+            at: 1,
+            end: 0,
+            boost: None,
+            ran: None,
+            priority: None,
+            step: None,
+            steps: None,
+            mode: None,
+            mode_detail: None,
+            prefill: None,
+        };
+        assert_eq!(state(&m, std::slice::from_ref(&r)).0, "PROCESSING");
+        m.phase = Some(Phase::Loading);
+        assert_eq!(state(&m, &[r]).0, "LOADING");
+        m.phase = Some(Phase::Unloading);
+        assert_eq!(state(&m, &[]).0, "UNLOADING");
     }
 
     #[test]
