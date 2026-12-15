@@ -1,14 +1,13 @@
 //! Overview: the machine at a glance. What runs, memory, what is loaded.
 use aio::ui::prelude::*;
 use aipro_pick::events::{Ev, EvKind};
-use aipro_pick::glow::short_name;
 use aipro_sched::load::{LOAD_MINUTES, load_per_minute};
 
 use super::cells::{broker, pool};
 use super::fmt::{ago, fixed, gb};
-use super::live::{NOW, apps_live, is_live, is_queued, now_text, refused_since};
-use super::parts::{Dot, Empty, Group, Page, Seg, Tag};
-use super::requests::ReqRow;
+use super::live::{NOW, apps_live, is_live, is_queued, model_task, refused_since};
+use super::parts::{Dot, Empty, Group, Page, Seg};
+use super::requests::{ReqRow, TaskTag};
 
 #[component]
 fn Stat(label: &'static str, value: String, hint: Option<String>) -> View {
@@ -94,28 +93,38 @@ pub fn activity_of(
     }
 }
 
+/// A model event's status, in the request rows' words and colours.
 fn kind(k: EvKind) -> (&'static str, &'static str) {
     match k {
-        EvKind::Loading => ("loading", ""),
-        EvKind::Loaded => ("loaded", ""),
-        EvKind::Unloaded => ("unloaded", ""),
-        EvKind::Retry => ("retry", "orange"),
-        EvKind::Waiting => ("waiting", "orange"),
-        EvKind::Failed => ("failed", "orange"),
+        EvKind::Loading => ("Loading", "orange"),
+        EvKind::Loaded => ("Loaded", "green"),
+        EvKind::Unloaded => ("Unloaded", "grey"),
+        EvKind::Retry => ("Retry", "orange"),
+        EvKind::Waiting => ("Waiting", "orange"),
+        EvKind::Failed => ("Failed", "red"),
     }
 }
 
+/// A model event, in a request row's columns: status · model · what happened · age.
 #[component]
 fn EvRow(e: Ev) -> View {
     let (label, tone) = kind(e.kind);
-    let model = short_name(e.model.rsplit('/').next().unwrap_or(&e.model));
+    let (models, reqs) = (pool::part(|p| &p.models), broker::part(|b| &b.reqs));
+    let task = models.with(|m| reqs.with(|r| model_task(&e.model, m, r))).map(aipro_contract::Task::Id);
     let at = e.at;
     rsx! {
-        div { class: "row",
+        div { class: "row req ev",
+            Dot { tone, "{label}" }
+            div { class: "req-main",
+                div { class: "req-top",
+                    TaskTag { task, model: e.model.clone() }
+                    span { class: "dim wrap grow", "{e.text}" }
+                }
+            }
+            span { class: "w-perf" }
+            span { class: "w-dur" }
             span { class: "dim small w-ago", {ago(at, NOW.get())} }
-            Tag { tone, "{label}" }
-            span { class: "mono small ell", "{model}" }
-            span { class: "small ell grow dim", "{e.text}" }
+            span { class: "w-btn" }
         }
     }
 }
@@ -126,7 +135,7 @@ pub fn Overview() -> View {
     let (runtimes, engines, events) =
         (pool::part(|p| &p.runtimes), pool::part(|p| &p.engines), pool::part(|p| &p.events));
     let (reqs, apps, leases) = (broker::part(|b| &b.reqs), broker::part(|b| &b.apps), broker::part(|b| &b.leases));
-    let (load_kept, load_ms) = (broker::part(|b| &b.load), broker::part(|b| &b.load_ms));
+    let load_kept = broker::part(|b| &b.load);
 
     let up = memo(move || {
         runtimes.with(|r| r.iter().filter(|r| r.up).count())
@@ -139,7 +148,6 @@ pub fn Overview() -> View {
     });
     let load = memo(move || reqs.with(|r| load_kept.with(|k| load_per_minute(r, NOW.get(), k.clone(), LOAD_MINUTES))));
     let peak = memo(move || load.with(|l| l.iter().copied().fold(1.0, f64::max)));
-    let now = memo(move || models.with(|m| reqs.with(|r| load_ms.with(|l| now_text(m, r, l, NOW.get())))));
     let cleared = pool::part(|p| &p.cleared);
     let show = signal(|| "all");
     let activity = memo(move || events.with(|e| reqs.with(|r| activity_of(e, r, cleared.get(), 15, show.get()))));
@@ -170,12 +178,6 @@ pub fn Overview() -> View {
                 }
             }
 
-            Group {
-                div { class: "row now", "data-t": "now",
-                    Dot { tone: now.with(|n| n.1), {now.with(|n| n.0.clone())} }
-                }
-            }
-
             // One list: what runs, what waits and what closed, always in the same place.
             Group { title: "Activity",
                 aside: Some({
@@ -203,7 +205,7 @@ pub fn Overview() -> View {
                         for (k, item) in activity.get() {
                             match item {
                                 Item::Ev(e) => { EvRow { key: "{k}", e } }
-                                Item::Req(r) => { ReqRow { key: "{k}", r: Some(*r) } }
+                                Item::Req(r) => { ReqRow { key: "{k}", r: Some(*r), compact: true } }
                             }
                         }
                     }

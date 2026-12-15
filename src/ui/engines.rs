@@ -53,7 +53,7 @@ fn EngineRow(id: String, e: Option<EngineInfo>, busy: bool, models: usize, unfol
                         Tag { "adopted" }
                     }
                 }
-                div { class: "dim small ell", "{e.note}" }
+                div { class: "dim small wrap", "{e.note}" }
             }
             span { class: "tags",
                 for t in e.tasks.clone() {

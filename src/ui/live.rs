@@ -7,7 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aio::ui::prelude::*;
 use aipro_contract::{LIVE, Lease, Req, Session, Status};
 use aipro_pick::events::mode_label;
-use aipro_pick::glow::short_name;
 use aipro_pick::models::{Model, Phase, RuntimeId};
 use aipro_runners::hw::{Holder, Hw, holders_of};
 
@@ -91,7 +90,23 @@ pub fn last_used(reqs: &[Req], model: &str, now: u64) -> u64 {
 }
 
 /// What aipro is doing, in one line, and its tone: the sidebar and Overview say it.
-pub fn now_text(models: &[Model], reqs: &[Req], load_ms: &BTreeMap<String, u64>, now: u64) -> (String, &'static str) {
+/// The task a model stands for in words: the one its newest request asked, else its first
+/// task's; None for a model nothing names.
+pub fn model_task(id: &str, models: &[Model], reqs: &[Req]) -> Option<aipro_contract::TaskId> {
+    let asked = reqs.iter().rev().find(|r| r.model == id).and_then(|r| r.task).map(aipro_pick::taskdef::task_id);
+    asked.or_else(|| models.iter().find(|m| m.id == id)?.tasks.first().map(|&c| aipro_pick::taskdef::task_of(c)))
+}
+
+/// What runs now, in one line: models named by their task ("text.code"), never by their long
+/// names; those go in the third part, the line's tooltip.
+pub fn now_text(
+    models: &[Model],
+    reqs: &[Req],
+    load_ms: &BTreeMap<String, u64>,
+    now: u64,
+) -> (String, &'static str, String) {
+    let task =
+        |id: &str| model_task(id, models, reqs).map_or_else(|| "a model".to_string(), |t| t.as_str().to_string());
     let run: Vec<&Req> = reqs.iter().filter(|r| is_running(r)).collect();
     let q: Vec<&Req> = reqs.iter().filter(|r| is_queued(r)).collect();
     let queued = if q.is_empty() { String::new() } else { format!(" · {} queued", q.len()) };
@@ -99,7 +114,7 @@ pub fn now_text(models: &[Model], reqs: &[Req], load_ms: &BTreeMap<String, u64>,
         let mode = m.mode.map_or(String::new(), |md| format!(" ({})", mode_label(md)));
         let eta = load_ms.get(&m.id).filter(|&&e| e > 0).map_or(String::new(), |&e| format!(" of ~{}", dur(e)));
         let since = dur(now.saturating_sub(m.since.unwrap_or(now)));
-        return (format!("Loading {}{mode} · {since}{eta}{queued}", short_name(&m.name)), "orange");
+        return (format!("Loading {}{mode} · {since}{eta}{queued}", task(&m.id)), "orange", m.id.clone());
     }
     if !run.is_empty() {
         let mut ids: Vec<&str> = vec![];
@@ -108,19 +123,20 @@ pub fn now_text(models: &[Model], reqs: &[Req], load_ms: &BTreeMap<String, u64>,
                 ids.push(&r.model);
             }
         }
-        let on: Vec<String> = ids
-            .iter()
-            .map(|id| short_name(models.iter().find(|m| m.id == *id).map_or(id, |m| m.name.as_str())))
-            .collect();
-        return (format!("{} running on {}{queued}", run.len(), on.join(", ")), "blue");
+        let on: Vec<String> = ids.iter().map(|id| task(id)).collect();
+        return (format!("{} running on {}{queued}", run.len(), on.join(", ")), "blue", ids.join("\n"));
     }
     if let Some(first) = q.first() {
         let why = if first.note.is_empty() { "waiting" } else { &first.note };
-        return (format!("{} queued — {why}", q.len()), "orange");
+        return (format!("{} queued — {why}", q.len()), "orange", String::new());
     }
     match in_memory(models).count() {
-        0 => ("Idle".into(), "grey"),
-        n => (format!("Idle · {n} model{} in memory", if n > 1 { "s" } else { "" }), "grey"),
+        0 => ("Idle".into(), "grey", String::new()),
+        n => (
+            format!("Idle · {n} model{} in memory", if n > 1 { "s" } else { "" }),
+            "grey",
+            in_memory(models).map(|m| m.id.as_str()).collect::<Vec<_>>().join("\n"),
+        ),
     }
 }
 

@@ -157,7 +157,7 @@ fn Sidebar() -> View {
             }
             // what runs, in a word: memory and counts are the right bar's and Activity's
             div { class: "side-foot",
-                div { class: "side-now small", "data-t": "side-now", title: now.with(|n| n.0.clone()),
+                div { class: "side-now small", "data-t": "side-now", title: now.with(|n| if n.2.is_empty() { n.0.clone() } else { n.2.clone() }),
                     Dot { tone: now.with(|n| n.1), {now.with(|n| n.0.clone())} }
                 }
             }

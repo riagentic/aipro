@@ -2,12 +2,13 @@
 //! request to the front or back, or drop it), then history (closed · refused ·
 //! failed · cancelled).
 use aio::ui::prelude::*;
-use aipro_contract::{Req, Status};
+use aipro_contract::{Req, Status, Task};
+use aipro_pick::taskdef::{group_of, task_id};
 
 use super::cells::broker::{self, Ui};
 use super::fmt::{ago, dur, round, span, task_label};
 use super::live::{NOW, by_id, ids, is_live, recent, took};
-use super::parts::{Empty, Group, Icon, Page, Progress, Seg, StatusPill};
+use super::parts::{Dot, Empty, Group, Icon, Page, Progress, Seg, StatusPill};
 
 const FILTERS: &[(&str, &str)] =
     &[("all", "All"), ("live", "Active"), ("closed", "Closed"), ("refused", "Refused"), ("failed", "Failed")];
@@ -20,6 +21,15 @@ fn kept(f: &str, r: &Req) -> bool {
         "failed" => matches!(r.status, Status::Failed | Status::Cancelled),
         _ => true,
     }
+}
+
+/// A request's task as its id in a tag coloured by its group ("text.code", blue); its model and the
+/// task's name on hover.
+#[component]
+pub fn TaskTag(task: Option<Task>, model: String) -> View {
+    let (id, group) = task.map(task_id).map_or(("—", ""), |t| (t.as_str(), group_of(t)));
+    let tip = format!("{} · {model}", task_label(task));
+    rsx! { span { class: "tag task task-{group}", "data-t": "req-task", title: "{tip}", "{id}" } }
 }
 
 /// Speed: live → current + average · finished → average.
@@ -53,7 +63,9 @@ fn Btn(t: String, label: &'static str, icon: &'static str, onclick: EventHandler
 /// One request: its app, task and model, how far it is, how long it took.
 /// Never its prompt or its answer.
 #[component]
-pub fn ReqRow(r: Option<Req>, pos: Option<usize>) -> View {
+/// `compact` (Activity): no progress bar, and the model only on hovering its task; Requests shows
+/// both.
+pub fn ReqRow(r: Option<Req>, pos: Option<usize>, #[props(default)] compact: bool) -> View {
     let Some(r) = r else { return rsx! {} };
     let live = is_live(&r);
     let queued = r.status == Status::Queued;
@@ -61,7 +73,8 @@ pub fn ReqRow(r: Option<Req>, pos: Option<usize>) -> View {
     let step = [r.phase.as_str(), r.note.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>();
     let done_pct = if r.pct >= 0.0 { format!(" · {}%", round(r.pct * 100.0)) } else { String::new() };
     let progress = format!("{}{done_pct}", step.join(" · "));
-    let note_class = if r.status == Status::Done { "small ell dim" } else { "small ell warn-t" };
+    // a note (why it failed, was refused…) shows whole, wrapped
+    let note_class = if r.status == Status::Done { "small wrap dim" } else { "small wrap warn-t" };
     let model = if r.model.is_empty() { "—".to_string() } else { r.model.clone() };
     let r2 = r.clone();
     rsx! {
@@ -69,16 +82,25 @@ pub fn ReqRow(r: Option<Req>, pos: Option<usize>) -> View {
             if let Some(p) = pos {
                 span { class: "num dim w-pos", "#{p}" }
             }
-            StatusPill { s: r.status }
+            // its model still loading: said so, in orange, until the run starts
+            if r.status == Status::Active && r.phase == "load" {
+                Dot { tone: "orange", "Loading" }
+            } else {
+                StatusPill { s: r.status }
+            }
             div { class: "req-main",
                 div { class: "req-top",
                     b { "{r.app}" }
-                    span { class: "dim", {task_label(r.task)} }
-                    span { class: "mono dim ell", "{model}" }
+                    TaskTag { task: r.task, model: model.clone() }
+                    if !compact {
+                        span { class: "mono dim ell", "{model}" }
+                    }
                 }
                 if live {
                     div { class: "req-prog",
-                        Progress { pct: r.pct }
+                        if !compact {
+                            Progress { pct: r.pct }
+                        }
                         span { class: "dim small ell", "{progress}" }
                     }
                 } else if !r.note.is_empty() {

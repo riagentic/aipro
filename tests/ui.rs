@@ -562,10 +562,22 @@ fn the_sidebar_and_overview_say_what_runs() {
     (running.model, running.end) = ("ollama/mid:8b".into(), 0);
     let b = Broker { reqs: vec![running, req("q1", "app-b", Status::Queued, "")], ..Broker::default() };
     let mut ui = mount(p, b, Remote::default());
-    assert_eq!(ui.text("side-now"), "1 running on mid:8b · 1 queued");
-    assert_eq!(ui.text("now"), "1 running on mid:8b · 1 queued");
+    assert_eq!(ui.text("side-now"), "1 running on video.generate · 1 queued", "a model by its task");
     assert_eq!(ui.text("tab-models"), "Models1", "one loaded");
     assert!(!ui.text("css=.side-foot").contains("VRAM"), "memory is the right bar's");
+    // a request whose model still loads says Loading, in orange
+    let mut loading = req("l1", "app-c", Status::Active, "");
+    (loading.model, loading.end, loading.phase) = ("ollama/mid:8b".into(), 0, "load".into());
+    let ui2 = mount(seed_pool(), Broker { reqs: vec![loading], ..Broker::default() }, Remote::default());
+    assert!(ui2.text("css=.activity").contains("Loading"));
+    assert!(ui2.present("css=.activity .pill.orange"));
+    assert!(ui2.absent("css=.activity [role=progressbar]"), "no progress bar in Activity");
+    assert!(ui2.absent("css=.activity .ell.warn-t, .activity .ev .ell.dim"), "messages are never cut");
+    assert!(!ui2.text("css=.activity").contains("mid:8b"), "no model name in Activity");
+    assert_eq!(ui2.text("css=.activity [data-t=req-task]"), "video.generate", "the task's id");
+    assert!(ui2.present("css=.activity .tag.task-video"), "in its group's colour");
+    let tip = ui2.attr("css=.activity [data-t=req-task]", "title").unwrap_or_default();
+    assert!(tip.ends_with("ollama/mid:8b"), "its model on hover: {tip}");
     // Activity: running and queued on top, then what closed; the filter picks a part
     assert_eq!(ui.text("active-n"), "2 active");
     assert!(ui.text("css=.activity").contains("app-b"), "the queued one is in Activity");

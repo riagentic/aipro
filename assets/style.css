@@ -941,3 +941,17 @@ input[type="number"] {
 .grp:has(.activity) { flex: 1; min-height: 0; }
 .grp:has(.activity) > .grp-b { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .activity { flex: 1; min-height: 12rem; overflow-y: auto; overflow-x: hidden; }
+
+/* A request's task: its id in its group's colour, blended with the text colour so it reads on
+   any row and theme. */
+.tag.task { font-family: var(--mono, ui-monospace, monospace); white-space: nowrap; }
+.tag.task-text { color: color-mix(in srgb, var(--blue) 60%, var(--text, currentColor)); background: color-mix(in srgb, var(--blue) 12%, var(--tag-bg)); }
+.tag.task-vision { color: color-mix(in srgb, #a78bfa 60%, var(--text, currentColor)); background: color-mix(in srgb, #a78bfa 12%, var(--tag-bg)); }
+.tag.task-image { color: color-mix(in srgb, #f472b6 60%, var(--text, currentColor)); background: color-mix(in srgb, #f472b6 12%, var(--tag-bg)); }
+.tag.task-video { color: color-mix(in srgb, var(--red) 60%, var(--text, currentColor)); background: color-mix(in srgb, var(--red) 12%, var(--tag-bg)); }
+.tag.task-speech { color: color-mix(in srgb, var(--green) 60%, var(--text, currentColor)); background: color-mix(in srgb, var(--green) 12%, var(--tag-bg)); }
+.tag.task-audio { color: color-mix(in srgb, #2dd4bf 60%, var(--text, currentColor)); background: color-mix(in srgb, #2dd4bf 12%, var(--tag-bg)); }
+.tag.task-data { color: color-mix(in srgb, var(--orange) 60%, var(--text, currentColor)); background: color-mix(in srgb, var(--orange) 12%, var(--tag-bg)); }
+
+/* Messages (errors, refusals, what a load did) show whole, wrapped onto new lines. */
+.wrap { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
