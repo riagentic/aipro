@@ -160,6 +160,7 @@ fn overview_then_tasks_use_a_model_and_back_to_auto() {
     assert_eq!(ui.text("css=.main h1"), "Overview");
     ui.click("tab-tasks");
     ui.until_contains("css=.main", "Translate");
+    ui.click("more:text.translate"); // past the best three
     ui.click("use:text.translate:ollama/big:30b");
     took(&mut ui);
     assert_eq!(pool_now(&mut ui).preferred.get(&TaskId::TextTranslate).map(String::as_str), Some("ollama/big:30b"));
@@ -178,7 +179,7 @@ fn tasks_fold_cloud_and_on_disk_models_behind_one_row() {
     let mut ui = panel(seed_pool());
     ui.click("tab-tasks");
     assert!(ui.text("css=.main .pg-sub").ends_with("tasks can run on this machine. Apps ask for a task or a model."));
-    assert_eq!(ui.text("more:text.chat"), "1 cloud");
+    assert_eq!(ui.text("more:text.chat"), "1 more local · 1 cloud", "the best three show");
     assert!(ui.absent("css=[data-t='use:text.chat:ollama/giant:cloud']"), "folded");
     ui.click("more:text.chat");
     assert_eq!(ui.text("more:text.chat"), "Show less");

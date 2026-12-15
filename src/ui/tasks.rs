@@ -91,6 +91,19 @@ fn ModelRow(task: TaskId, m: Model, star: bool, preferred: bool) -> View {
     }
 }
 
+/// Local models shown for a task before "more": the best three in rank order, the one serving it
+/// always among them (in the last place when it ranks lower).
+pub const TOP: usize = 3;
+pub fn top(local: &[Model], serving: Option<&Model>) -> Vec<Model> {
+    let mut v: Vec<Model> = local.iter().take(TOP).cloned().collect();
+    if let Some(s) = serving.filter(|s| !s.paid && !v.iter().any(|m| m.id == s.id))
+        && let Some(last) = v.last_mut()
+    {
+        *last = s.clone();
+    }
+    v
+}
+
 /// A task, then its models. `b` follows the probes; the fold stays as left.
 #[component]
 fn TaskBlock(task: TaskId, b: Prop<Block>) -> View {
@@ -99,25 +112,35 @@ fn TaskBlock(task: TaskId, b: Prop<Block>) -> View {
     let serving_paid = move || b.with(|b| b.serving.as_ref().is_some_and(|m| m.paid));
     let shown = memo(move || {
         b.with(|b| {
-            let mut v = b.local.clone();
             if open.get() {
+                let mut v = b.local.clone();
                 v.extend(b.cloud.iter().cloned());
                 v.extend(b.offline.iter().cloned());
-            } else if serving_paid() {
+                return v;
+            }
+            let mut v = top(&b.local, b.serving.as_ref());
+            if serving_paid() {
                 v.extend(b.serving.clone());
             }
             v
         })
     });
-    let more = memo(move || b.with(|b| b.cloud.len() + b.offline.len()) - usize::from(serving_paid() && !open.get()));
+    let hidden_local = memo(move || b.with(|b| b.local.len().saturating_sub(TOP)));
+    let more = memo(move || {
+        b.with(|b| b.cloud.len() + b.offline.len()) + hidden_local.get() - usize::from(serving_paid() && !open.get())
+    });
     let fold = memo(move || {
         b.with(|b| {
-            let (c, o) = (b.cloud.len(), b.offline.len());
-            [(c > 0).then(|| format!("{c} cloud")), (o > 0).then(|| format!("{o} on disk"))]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ")
+            let (l, c, o) = (hidden_local.get(), b.cloud.len(), b.offline.len());
+            [
+                (l > 0).then(|| format!("{l} more local")),
+                (c > 0).then(|| format!("{c} cloud")),
+                (o > 0).then(|| format!("{o} on disk")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
         })
     });
     let max = memo(move || b.with(|b| max_tier(&b.local.iter().collect::<Vec<_>>(), Task::Id(task))));
@@ -190,5 +213,23 @@ pub fn Tasks() -> View {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(id: &str) -> Model {
+        Model::new(id, aipro_pick::models::RuntimeId::Ollama, true)
+    }
+
+    #[test]
+    fn three_best_with_the_one_in_use() {
+        let all: Vec<Model> = ["a", "b", "c", "d", "e"].map(m).into();
+        let ids = |v: Vec<Model>| v.into_iter().map(|m| m.name).collect::<Vec<_>>();
+        assert_eq!(ids(top(&all, Some(&all[1]))), ["a", "b", "c"]);
+        assert_eq!(ids(top(&all, Some(&all[4]))), ["a", "b", "e"], "the one serving stays shown");
+        assert_eq!(ids(top(&all[..1], None)), ["a"]);
     }
 }
