@@ -387,13 +387,21 @@ struct ModelRow<'a> {
     id: &'a str,
     object: &'static str,
     owned_by: &'static str,
+    /// Tokens, prompt and answer together; a task's: the model it picks now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_length: Option<u64>,
 }
 
 async fn models(app: &App) -> Res {
+    let mut tasks = vec![];
+    for &t in OPENAI_TASKS {
+        let picked = app.broker.models(t).await.unwrap_or_default().into_iter().find(|m| m.default_for.contains(&t));
+        tasks.push((t.as_str(), picked.and_then(|m| m.ctx)));
+    }
     let list = app.broker.models(TaskId::TextChat).await.unwrap_or_default();
-    let ids = OPENAI_TASKS.iter().map(|t| t.as_str());
-    let ids = ids.chain(list.iter().filter(|m| m.state != ModelState::Download).map(|m| m.id.as_str()));
-    let data = ids.map(|id| ModelRow { id, object: "model", owned_by: "aipro" }).collect();
+    let rows = list.iter().filter(|m| m.state != ModelState::Download).map(|m| (m.id.as_str(), m.ctx));
+    let row = |(id, context_length)| ModelRow { id, object: "model", owned_by: "aipro", context_length };
+    let data = tasks.into_iter().chain(rows).map(row).collect();
     json_res(200, &Listed { object: "list", data })
 }
 
@@ -716,13 +724,15 @@ mod tests {
             self.cancelled.lock().unwrap().push(id);
             self.hung.notify_one();
         }
-        fn models(&self, _: TaskId) -> BoxFuture<Result<Vec<ModelInfo>, String>> {
-            let m = |id: &str, state: &str| {
+        fn models(&self, task: TaskId) -> BoxFuture<Result<Vec<ModelInfo>, String>> {
+            let m = |id: &str, state: &str, dflt: Vec<&str>, ctx: Option<u64>| {
                 serde_json::from_value(json!({ "id": id, "name": id, "engine": "llama", "tasks": [], "tiers": {},
-                    "defaultFor": [], "state": state, "sizeB": 0, "needB": 0, "params": "", "quant": "" }))
+                    "defaultFor": dflt, "state": state, "sizeB": 0, "needB": 0, "params": "", "quant": "", "ctx": ctx }))
                 .unwrap()
             };
-            let list = vec![m("llama/a", "on disk"), m("llama/b", "download")];
+            // llama/a: the code task's pick
+            let code = (task == TaskId::TextCode).then_some("text.code").into_iter().collect();
+            let list = vec![m("llama/a", "on disk", code, Some(262_144)), m("llama/b", "download", vec![], None)];
             Box::pin(async move { Ok(list) })
         }
     }
@@ -782,13 +792,20 @@ mod tests {
         assert!(fake.cancelled.lock().unwrap().is_empty(), "an answered call cancels nothing");
 
         let r = reqwest::get(format!("http://{}/v1/models", h.addr)).await.unwrap();
-        let ids: Vec<String> = r.json::<Value>().await.unwrap()["data"]
+        let rows: Vec<(String, Option<u64>)> = r.json::<Value>().await.unwrap()["data"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|m| m["id"].as_str().unwrap().into())
+            .map(|m| (m["id"].as_str().unwrap().into(), m["context_length"].as_u64()))
             .collect();
-        assert_eq!(ids, ["text.chat", "text.code", "text.reason", "vision.read", "llama/a"]);
+        let want = [
+            ("text.chat", None),
+            ("text.code", Some(262_144)),
+            ("text.reason", None),
+            ("vision.read", None),
+            ("llama/a", Some(262_144)),
+        ];
+        assert_eq!(rows, want.map(|(id, c)| (id.to_string(), c)), "a task's context: its pick's");
         down(h).await;
     }
 

@@ -217,10 +217,12 @@ is refused — aipro manages loading.
     tool_calls }`. Run each call, add the assistant turn with its
     `tool_calls` and one `{ role: "tool", tool_call_id, content }` per
     answer, and ask again until `tool_calls` is empty.
-  - Context: 64K tokens for the text.code and text.reason defaults and for a
-    Strata model (Qwen3.8-Flash-Next: GPU + RAM, `best` there) and a
-    Basalt one (Inkling 2 Mini: one Blackwell card, ~130-170 tok/s), 16K for
-    other text models — prompt and answer together.
+  - Context, prompt and answer together: text.code asks 512K and gets the
+    most its engine takes (TensorFold and Strata 256K, a GGUF its trained
+    window, less when memory runs out); text.reason and a Strata model 64K;
+    a Basalt model its own; another FITQ pack 32K; other text models 16K.
+    `GET /v1/models` says each row's `context_length` (a task: the model it
+    picks now; loaded: what it was started with).
 - audio.music: audio_duration, inference_steps, guidance_scale, seed, use_random_seed, bpm, key_scale, time_signature, vocal_language, thinking, batch_size, shift, use_adg
 - speech.say · speech.clone: speed
 - image.generate · image.edit: seed, steps, guidance, width, height, sampler, clipSkip, quant, loras

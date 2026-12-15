@@ -1100,22 +1100,26 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         if is_pack(&g.path) && matches!(r, Runner::Llama) {
             continue; // only its own engine reads it: not here, or no Blackwell card
         }
+        // the context it starts with, as `start_server` works it out
+        let known =
+            if is_pack(&g.path) { None } else { lock(&KNOWN).get(&(g.path.clone(), g.size_b)).cloned().flatten() };
+        let base =
+            ctx_for(&id, &g.path).min(known.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
+        let past = if r == Runner::Llama { pool.fit(&id) } else { None };
+        let would = past.map_or(base, |f| f.ctx.min(base));
         let need_b = match r {
             Runner::Basalt(m) => basalt_need_b(m),
             Runner::Fitq => fitq_need_b(g.sees),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
             Runner::Strata(_) => strata_need_b(g.size_b),
-            Runner::Llama => match lock(&KNOWN).get(&(g.path.clone(), g.size_b)).cloned().flatten() {
-                Some(l) => {
-                    let f = pool.fit(&id);
-                    let ctx = ctx_for(&id, &g.path).min(Some(l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
-                    full_b(&l, f.map_or(ctx, |f| f.ctx)).saturating_add(f.map_or(0, |f| f.extra_b))
-                }
+            Runner::Llama => match known {
+                Some(l) => full_b(&l, would).saturating_add(past.map_or(0, |f| f.extra_b)),
                 None => need(g.size_b),
             },
         };
         let mut m = model(&g.name, g.size_b, tasks_for(g));
+        m.ctx = m.ctx.or(Some(would)); // loaded: what it was started with
         m.need_b = Some(need_b);
         m.quant = g.quant.clone();
         m.store = Some(Store::Linked);

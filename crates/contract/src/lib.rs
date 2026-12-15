@@ -740,6 +740,10 @@ pub struct ModelInfo {
     /// Never picked for a plain task: ask for it by id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by_name: Option<bool>,
+    /// Its context in tokens, prompt and answer together: loaded, what it was started with; else
+    /// what it would start with. Absent: its engine does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ctx: Option<u64>,
 }
 
 /// `tokens()`'s answer: `limit` 0 = the model states none.

@@ -101,7 +101,7 @@ pub struct Model {
     /// GPU ids it is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpus: Option<Vec<String>>,
-    /// Loaded: the context it was started with, in tokens.
+    /// The context in tokens: loaded, what it was started with; else what it would start with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ctx: Option<u64>,
     /// Changing now, since `since` (epoch ms).

@@ -59,6 +59,7 @@ pub fn listing(ctx: &Ctx, task: Option<Task>) -> Vec<ModelInfo> {
                     tier: e.tier,
                 }),
                 by_name: m.by_name.filter(|&b| b),
+                ctx: m.ctx,
             }
         })
         .collect();
