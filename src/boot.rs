@@ -100,7 +100,7 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
                     aipro_io::openai_server::down(h).await;
                 }
             };
-            tokio::join!(openai, door::close(), aipro_engines::engines::stop_all());
+            tokio::join!(openai, door::shut(), aipro_engines::engines::stop_all());
         });
     });
     Ok(Booted { pool, broker, remote })

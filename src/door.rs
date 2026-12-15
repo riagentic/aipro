@@ -5,6 +5,7 @@
 //! as an engine is: its own process group, ended with aipro even on a crash, its pid file `door`
 //! reaped at aipro's start.
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock};
 
 use aipro_io::proc::{GRACE, Proc, Spawn, failure_from_log};
@@ -19,6 +20,8 @@ static DOOR: LazyLock<Proc> = LazyLock::new(|| Proc::new("door", aipro_io::paths
 /// Why the last open could not start it (empty: it could).
 static FAILED: Mutex<String> = Mutex::new(String::new());
 static COMMAND: OnceLock<Vec<String>> = OnceLock::new();
+/// aipro is stopping: the door stays shut (a refresh in flight would reopen it, outliving aipro).
+static SHUT: AtomicBool = AtomicBool::new(false);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -48,7 +51,7 @@ pub struct Status {
 /// Start the door on `port`: its own aio app, none of aipro's `AIORT_*` (its data, its port),
 /// told where aipro's data is (its blobs, its local door).
 pub async fn open(port: u16) {
-    if DOOR.running() {
+    if SHUT.load(Ordering::SeqCst) || DOOR.running() {
         return;
     }
     let started = async {
@@ -63,10 +66,20 @@ pub async fn open(port: u16) {
         DOOR.start(&argv[0], &argv[1..], Spawn { env, clear_env: true, ..Spawn::default() }).await
     };
     *lock(&FAILED) = started.await.err().unwrap_or_default();
+    // shut while it started: it goes
+    if SHUT.load(Ordering::SeqCst) {
+        close().await;
+    }
 }
 
 pub async fn close() {
     DOOR.stop(GRACE).await;
+}
+
+/// Close the door for good: aipro is stopping.
+pub async fn shut() {
+    SHUT.store(true, Ordering::SeqCst);
+    close().await;
 }
 
 pub fn status() -> Status {
