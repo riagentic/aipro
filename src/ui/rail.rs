@@ -56,6 +56,16 @@ pub fn prefill(reqs: &[Req], n: usize) -> Option<(f64, f64)> {
     Some((*v.first()?, v.iter().sum::<f64>() / v.len() as f64))
 }
 
+/// One model's numbers from its requests: mean writing speed and prompt reading speed of its
+/// last `n` that have one, and how many it has finished.
+pub fn model_stats(reqs: &[Req], id: &str, n: usize) -> (Option<f64>, Option<f64>, usize) {
+    let mine = || reqs.iter().rev().filter(move |r| r.model == id);
+    let mean = |v: Vec<f64>| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+    let speed = mean(mine().filter(|r| r.end > 0 && r.unit == "tok/s" && r.avg > 0.0).map(|r| r.avg).take(n).collect());
+    let pre = mean(mine().filter_map(|r| r.prefill).take(n).collect());
+    (speed, pre, mine().filter(|r| r.end > 0).count())
+}
+
 /// A running text request still reading its prompt: no token yet.
 pub fn reading(reqs: &[Req]) -> bool {
     reqs.iter().any(|r| is_running(r) && r.unit.is_empty() && r.phase == "run")
@@ -166,35 +176,46 @@ pub fn ctx_text(tokens: u64) -> String {
     }
 }
 
-/// One model in memory: its state, where it runs, what it does.
+/// One label and its value on a line.
 #[component]
-fn ModelRow(m: Option<Model>) -> View {
-    let Some(m) = m else { return rsx! {} };
+fn Line(k: &'static str, v: String, #[props(default = "")] tip: &'static str) -> View {
+    rsx! { div { class: "rail-h small", title: tip, span { class: "dim", "{k}" } span { class: "num ell", "{v}" } } }
+}
+
+/// One model in memory, its own card: state, then a metric a line.
+#[component]
+fn ModelCard(m: Option<Model>) -> View {
     let (reqs, load_ms) = (broker::part(|b| &b.reqs), broker::part(|b| &b.load_ms));
-    let fits = pool::part(|p| &p.fits);
-    let place = place_text(&Model { mode: None, ..m.clone() });
-    let id = m.id.clone();
-    let ctx = memo(move || fits.with(|f| f.get(&id).map(|f| ctx_text(f.ctx))));
+    let id = m.as_ref().map_or(String::new(), |m| m.id.clone()); // a keyed row: its id never changes
+    let id2 = id.clone();
+    let stats = memo(move || reqs.with(|r| model_stats(r, &id, 10)));
+    let running = memo(move || reqs.with(|r| r.iter().filter(|r| is_running(r) && r.model == id2).count()));
+    let Some(m) = m else { return rsx! {} };
+    let rate = |v: Option<f64>| v.map_or("—".into(), |v| format!("{} tok/s", fixed(v, 0)));
+    let on = place_text(&Model { mode: None, ram_b: None, ..m.clone() });
     let (m2, m3) = (m.clone(), m.clone());
     rsx! {
-        div { class: "rail-model", "data-t": "rail-model",
-            div { class: "rail-h small",
+        section { class: "rail-card", "data-t": "rail-model",
+            div { class: "rail-h",
                 span { class: "mono ell", title: "{m.id}", {short_name(&m.name)} }
                 {
                     let (word, tone) = reqs.with(|r| state(&m2, r));
                     rsx! { span { class: "pill {tone}", i {} "{word}" } }
                 }
             }
-            div { class: "rail-h small dim",
-                span { class: "ell",
-                    ModeTag { mode: m.mode, ram_b: m.ram_b }
-                    " {place}"
-                    if let Some(c) = ctx.get() {
-                        span { "data-t": "rail-ctx", title: "Context: the most tokens one request may hold", " · {c} context" }
-                    }
-                }
-                span { class: "num", {reqs.with(|r| load_ms.with(|l| doing(&m3, r, l, NOW.get())))} }
+            div { class: "rail-h small",
+                span { class: "dim", "Runs on" }
+                span { class: "ell", ModeTag { mode: m.mode, ram_b: m.ram_b } " {on}" }
             }
+            div { "data-t": "rail-ctx",
+                Line { k: "Context", v: m.ctx.map_or("—".into(), ctx_text), tip: "The most tokens one request may hold" }
+            }
+            Line { k: "VRAM", v: gb(m.vram_b) }
+            Line { k: "RAM", v: gb(m.ram_b.unwrap_or(0)) }
+            Line { k: "Speed", v: rate(stats.get().0), tip: "Mean writing speed of its last 10 replies" }
+            Line { k: "Prefill", v: rate(stats.get().1), tip: "Mean prompt reading speed of its last 10 requests" }
+            Line { k: "Requests", v: format!("{} running · {} done", running.get(), stats.get().2) }
+            Line { k: "Activity", v: reqs.with(|r| load_ms.with(|l| doing(&m3, r, l, NOW.get()))) }
         }
     }
 }
@@ -208,13 +229,14 @@ fn Spark(path: Prop<String>, #[props(default = "")] tone: &'static str) -> View 
     }
 }
 
-/// "GPU 0 🖥️ · RTX PRO 4000 Blackwell": nvidia-smi's number and the monitor's mark first (a long
-/// name is cut at its end), then the name without the vendor.
-pub fn card_label(g: &Gpu) -> String {
+/// A card's title and name: ("GPU 0 🖥️", "RTX PRO 4000"): nvidia-smi's number and the monitor's
+/// mark, then the name without the vendor. Another vendor's numbers are not nvidia-smi's: its name
+/// is the title.
+pub fn card_label(g: &Gpu) -> (String, String) {
     let screen = if g.display { " 🖥️" } else { "" };
     match g.id.strip_prefix("nvidia:") {
-        Some(n) => format!("GPU {n}{screen} · {}", g.name.trim_start_matches("NVIDIA ")),
-        None => format!("{}{screen}", g.name), // another vendor's numbers are not nvidia-smi's
+        Some(n) => (format!("GPU {n}{screen}"), g.name.trim_start_matches("NVIDIA ").to_string()),
+        None => (format!("{}{screen}", g.name), String::new()),
     }
 }
 
@@ -230,14 +252,15 @@ fn GpuCard(id: String, i: usize) -> View {
         let hs = hw.with(|h| models.with(|m| holders(h, m)));
         g.with(|g| g.as_ref().map(|g| reserves.with(|r| slices(g, &hs, r)))).unwrap_or_default()
     });
-    let name = memo(move || g.with(|g| g.as_ref().map_or(String::new(), card_label)));
+    let name = memo(move || g.with(|g| g.as_ref().map(card_label).unwrap_or_default()));
     let total = memo(move || g.with(|g| g.as_ref().map_or(0, |g| g.total_b)));
     rsx! {
         section { class: "rail-card", "data-t": "rail-gpu-{i}",
-            div { class: "rail-h",
-                span { class: "ell", title: "{name}", "{name}" }
-                span { class: "num", {g.with(|g| format!("{:.0}%", g.as_ref().map_or(0.0, |g| g.util)))} }
+            div { class: "rail-h", span { class: "ell", {name.get().0} } }
+            if !name.with(|n| n.1.is_empty()) {
+                div { class: "rail-h small", span { class: "ell", title: name.get().1, {name.get().1} } }
             }
+            Line { k: "Utilization", v: g.with(|g| format!("{:.0}%", g.as_ref().map_or(0.0, |g| g.util))) }
             Spark { path: line.get(), tone: "gpu" }
             div { class: "vmap", role: "img", "aria-label": "GPU memory by holder",
                 for (k, s) in map.get().into_iter().enumerate() {
@@ -318,14 +341,14 @@ pub fn Rail() -> View {
                 }
                 div { class: "meter-t mini", div { class: heat(vram.get()), style: "width: {vram}%" } }
             }
-            section { class: "rail-card", "data-t": "rail-models",
-                div { class: "rail-h", span { "Models" } span { class: "num dim", {mem.with(|m| m.len().to_string())} } }
-                if mem.with(Vec::is_empty) {
+            if mem.with(Vec::is_empty) {
+                section { class: "rail-card", "data-t": "rail-models",
+                    div { class: "rail-h", span { "Models" } }
                     div { class: "dim small", "None loaded — they load on the first request." }
-                } else {
-                    for id in mem.with(|m| ids(m, |m| &m.id)) {
-                        ModelRow { key: "{id}", m: mem.with(|m| by_id(m, &id, |m| &m.id)) }
-                    }
+                }
+            } else {
+                for id in mem.with(|m| ids(m, |m| &m.id)) {
+                    ModelCard { key: "{id}", m: mem.with(|m| by_id(m, &id, |m| &m.id)) }
                 }
             }
             for (i, id) in hw.with(|h| h.gpus.iter().map(|g| g.id.clone()).collect::<Vec<_>>()).into_iter().enumerate() {
@@ -359,21 +382,19 @@ mod tests {
             display,
             procs: None,
         };
-        assert_eq!(card_label(&g("nvidia:0", "NVIDIA RTX PRO 4000", true)), "GPU 0 🖥️ · RTX PRO 4000");
-        assert_eq!(card_label(&g("nvidia:1", "NVIDIA RTX PRO 4000", false)), "GPU 1 · RTX PRO 4000");
-        assert!(!card_label(&g("amd:card1", "GPU", false)).contains("card1"));
+        let l = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(card_label(&g("nvidia:0", "NVIDIA RTX PRO 4000", true)), l("GPU 0 🖥️", "RTX PRO 4000"));
+        assert_eq!(card_label(&g("nvidia:1", "NVIDIA RTX PRO 4000", false)), l("GPU 1", "RTX PRO 4000"));
+        assert!(!card_label(&g("amd:card1", "GPU", false)).0.contains("card1"));
     }
 
-    #[test]
-    fn a_models_state() {
+    fn req() -> Req {
         use aipro_contract::{Status, Task, TaskId};
-        let mut m = Model::new("m", aipro_pick::models::RuntimeId::Ollama, true);
-        assert_eq!(state(&m, &[]).0, "IDLE");
-        let r = Req {
+        Req {
             id: "r".into(),
             app: "a".into(),
             task: Some(Task::Id(TaskId::TextCode)),
-            model: m.id.clone(),
+            model: String::new(),
             status: Status::Active,
             pct: -1.0,
             phase: "generate".into(),
@@ -391,12 +412,28 @@ mod tests {
             mode: None,
             mode_detail: None,
             prefill: None,
-        };
+        }
+    }
+
+    #[test]
+    fn a_models_state() {
+        let mut m = Model::new("m", aipro_pick::models::RuntimeId::Ollama, true);
+        assert_eq!(state(&m, &[]).0, "IDLE");
+        let r = Req { model: m.id.clone(), ..req() };
         assert_eq!(state(&m, std::slice::from_ref(&r)).0, "PROCESSING");
         m.phase = Some(Phase::Loading);
         assert_eq!(state(&m, &[r]).0, "LOADING");
         m.phase = Some(Phase::Unloading);
         assert_eq!(state(&m, &[]).0, "UNLOADING");
+    }
+
+    #[test]
+    fn a_models_numbers_are_its_own() {
+        let r = |model: &str, avg, prefill, end| Req { model: model.into(), avg, prefill, end, ..req() };
+        let reqs =
+            [r("a", 100.0, Some(1000.0), 1), r("a", 50.0, None, 1), r("b", 9.0, Some(9.0), 1), r("a", 0.0, None, 0)];
+        assert_eq!(model_stats(&reqs, "a", 10), (Some(75.0), Some(1000.0), 2));
+        assert_eq!(model_stats(&reqs, "c", 10), (None, None, 0));
     }
 
     #[test]
