@@ -281,7 +281,10 @@ mod tests {
         let p = fitq_plan(&[23_400 * MIB], 100 * GIB, MAX_CONTEXT, true).unwrap();
         let (seeing, blind) = (fitq_run(&p, MAX_CONTEXT, true).1.unwrap(), fitq_run(&p, MAX_CONTEXT, false).1.unwrap());
         let gave = u64::from(blind - seeing);
-        assert!((IMAGE_B / LINE_B..=IMAGE_B.div_ceil(LINE_B)).contains(&gave), "lines give way to the image room: {gave}");
+        assert!(
+            (IMAGE_B / LINE_B..=IMAGE_B.div_ceil(LINE_B)).contains(&gave),
+            "lines give way to the image room: {gave}"
+        );
         // every expert on the card: the plan claims the image room too
         let p = fitq_plan(&[31 * GIB], 8 * GIB, CONTEXT, true).unwrap();
         assert_eq!(p.vram_b[0], fitq_need_b(true));

@@ -114,6 +114,14 @@ async fn fetch(url: &str, dest: &Path, part: &Path, got: Got<'_>) -> Result<(), 
     Ok(())
 }
 
+/// A file's SHA-256, lowercase hex. Blocking: call from `spawn_blocking`.
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut h)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 /// Unpack a .tar.gz into `dir` (system tar).
 pub async fn untar(archive: &Path, dir: &Path) -> Result<(), String> {
     tokio::fs::create_dir_all(dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;

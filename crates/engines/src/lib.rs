@@ -12,6 +12,7 @@ mod cublas;
 pub mod download;
 pub mod engines;
 pub mod events;
+mod fitq_engine;
 mod flight;
 pub mod forecast;
 pub mod llama;

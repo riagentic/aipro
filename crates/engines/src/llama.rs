@@ -48,6 +48,7 @@ use crate::cublas::{cublas13, lib_path};
 use crate::download::{download, downloading, fetch_entry, untar};
 use crate::engines::Engine;
 use crate::events::event;
+use crate::fitq_engine::{fitq_full, full_bin};
 use crate::flight::{Flights, Say};
 use crate::room::{Planner, Room, Turn, ensure_room_on, hybrid_ended};
 use crate::run::{Progress, RunCtx, open_ai};
@@ -179,11 +180,17 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".local/share"))
 }
 
-/// `tensorfold-native`: AIPRO_FITQ_BIN, else aipro's own, else where a FITQ app put it.
+/// `$AIPRO_FITQ_BIN`, if set.
+fn fitq_named() -> Option<PathBuf> {
+    std::env::var_os("AIPRO_FITQ_BIN").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// `tensorfold-native`: AIPRO_FITQ_BIN, else aipro's full release, else aipro's own, else where a
+/// FITQ app put it (those two without `lib/`: no structured output, tool calls or JPEG/WebP).
 async fn fitq_bin() -> Option<PathBuf> {
     let at = |root: PathBuf| root.join("fitq/engine").join(FITQ_ENGINE_ID).join("tensorfold-native");
-    let named = std::env::var_os("AIPRO_FITQ_BIN").filter(|v| !v.is_empty()).map(PathBuf::from);
-    for b in named.into_iter().chain([at(paths::home().join("engines")), at(data_home())]) {
+    let found = [full_bin(), at(paths::home().join("engines")), at(data_home())];
+    for b in fitq_named().into_iter().chain(found) {
         if exists(&b).await {
             return Some(b);
         }
@@ -903,7 +910,17 @@ async fn spawn(
         Runner::Fitq => {
             let gpu = *on.first().ok_or("TensorFold: no Blackwell card placed")?;
             let plan = room.and_then(|r| r.plan.as_ref()).ok_or("TensorFold: no plan")?;
-            let bin = fitq_bin().await.ok_or("TensorFold: tensorfold-native is gone")?;
+            // the full release (its lib/: structured output, tool calls, JPEG/WebP), fetched once
+            let bin = match fitq_named() {
+                Some(b) => b,
+                None => match fitq_full().await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        event(&format!("llama/{}", g.name), EvKind::Failed, &format!("engine without its lib/: {e}"));
+                        fitq_bin().await.ok_or("TensorFold: tensorfold-native is gone")?
+                    }
+                },
+            };
             let drafter = fitq_drafter(&g.path).await.ok_or("TensorFold: the drafter is gone")?;
             let pack = Path::new(&g.path).parent().ok_or("TensorFold: a pack without its folder")?;
             let profile = paths::home().join("engines/fitq/qwen4exp-40x256.prof");

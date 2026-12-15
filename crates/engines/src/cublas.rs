@@ -6,10 +6,9 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use aipro_io::paths;
-use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
-use crate::download::download;
+use crate::download::{download, sha256_file};
 use crate::exists;
 
 /// `nvidia-cublas` 13.4.1.3, manylinux x86-64.
@@ -48,10 +47,7 @@ pub async fn cublas13() -> Result<PathBuf, String> {
 /// Check the wheel, then write its library beside it (through a `.part`, renamed when whole).
 fn unpack(wheel: &Path, dir: &Path) -> Result<(), String> {
     let io = |e: std::io::Error| format!("cuBLAS: {e}");
-    let mut f = std::fs::File::open(wheel).map_err(io)?;
-    let mut h = Sha256::new();
-    std::io::copy(&mut f, &mut h).map_err(io)?;
-    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let got = sha256_file(wheel).map_err(io)?;
     if got != WHEEL_SHA256 {
         return Err(format!("cuBLAS: the wheel's SHA-256 is {got}, not {WHEEL_SHA256}"));
     }
