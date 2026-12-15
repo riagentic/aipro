@@ -43,6 +43,13 @@ pub fn gen_rate(reqs: &[Req]) -> f64 {
     reqs.iter().filter(|r| is_running(r) && r.unit == "tok/s").map(|r| r.rate).sum()
 }
 
+/// The mean writing speed of the last `n` finished text requests (each its own average).
+pub fn gen_avg(reqs: &[Req], n: usize) -> Option<f64> {
+    let v: Vec<f64> =
+        reqs.iter().rev().filter(|r| r.end > 0 && r.unit == "tok/s" && r.avg > 0.0).map(|r| r.avg).take(n).collect();
+    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+}
+
 /// The newest request's prompt reading speed, and the mean of the last `n` that have one.
 pub fn prefill(reqs: &[Req], n: usize) -> Option<(f64, f64)> {
     let v: Vec<f64> = reqs.iter().rev().filter_map(|r| r.prefill).take(n).collect();
@@ -277,8 +284,14 @@ pub fn Rail() -> View {
         aside { class: "rail", "aria-label": "Live metrics",
             section { class: "rail-card", "data-t": "rail-gen",
                 div { class: "rail-h",
-                    span { "Generating" }
-                    span { class: "num big", "data-t": "rail-gen-rate", {format!("{} tok/s", fixed(tok.get(), 0))} }
+                    span { title: "Mean writing speed of the last 20 finished replies", "Average" }
+                    span { class: "num big", "data-t": "rail-gen-avg",
+                        {reqs.with(|r| gen_avg(r, 20)).map_or("—".into(), |a| format!("{} tok/s", fixed(a, 0)))}
+                    }
+                }
+                div { class: "rail-h small",
+                    span { class: "dim", "Now" }
+                    span { class: "num", "data-t": "rail-gen-rate", {format!("{} tok/s", fixed(tok.get(), 0))} }
                 }
                 Spark { path: gen_line.get(), tone: "gen" }
                 div { class: "rail-h small",
