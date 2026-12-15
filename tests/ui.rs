@@ -565,8 +565,14 @@ fn the_sidebar_and_overview_say_what_runs() {
     assert_eq!(ui.text("side-now"), "1 running on mid:8b · 1 queued");
     assert_eq!(ui.text("now"), "1 running on mid:8b · 1 queued");
     assert_eq!(ui.text("tab-models"), "Models1", "one loaded");
-    assert!(ui.text("css=.side-foot").contains("VRAM 8% · 2 active"));
-    assert_eq!(ui.text("queued"), "1 queued · all in Requests");
+    assert!(!ui.text("css=.side-foot").contains("VRAM"), "memory is the right bar's");
+    // Activity: running and queued on top, then what closed; the filter picks a part
+    assert_eq!(ui.text("active-n"), "2 active");
+    assert!(ui.text("css=.activity").contains("app-b"), "the queued one is in Activity");
+    ui.click("show-closed");
+    assert!(!ui.text("css=.activity").contains("app-b"), "closed: no queued request");
+    ui.click("show-active");
+    assert!(ui.text("css=.activity").contains("app-b"));
     assert!(shows(&mut ui, "1 running"), "the model's row says it serves");
 }
 

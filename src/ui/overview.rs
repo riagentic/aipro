@@ -2,13 +2,12 @@
 use aio::ui::prelude::*;
 use aipro_pick::events::{Ev, EvKind};
 use aipro_pick::glow::short_name;
-use aipro_sched::linger::lingering;
 use aipro_sched::load::{LOAD_MINUTES, load_per_minute};
 
 use super::cells::{broker, pool};
 use super::fmt::{ago, fixed, gb};
-use super::live::{NOW, apps_live, by_id, ids, is_live, is_queued, now_text, refused_since};
-use super::parts::{Dot, Empty, Group, Page, Tag};
+use super::live::{NOW, apps_live, is_live, is_queued, now_text, refused_since};
+use super::parts::{Dot, Empty, Group, Page, Seg, Tag};
 use super::requests::ReqRow;
 
 #[component]
@@ -59,21 +58,40 @@ pub enum Item {
     Req(Box<aipro_contract::Req>),
 }
 
-/// Activity, newest first: model events and requests that ended after `cleared`, the `n` newest,
-/// each with a key of its own.
-pub fn activity_of(evs: &[Ev], reqs: &[aipro_contract::Req], cleared: u64, n: usize) -> Vec<(String, Item)> {
-    let mut v: Vec<(u64, String, Item)> = evs
+/// Which part of Activity shows.
+pub const SHOW: &[(&str, &str)] = &[("all", "All"), ("active", "Active"), ("closed", "Closed")];
+
+/// Activity: the active requests first (running, then queued, oldest first: they keep their
+/// place), then what closed after `cleared`, newest first (finished requests and model events),
+/// the `n` newest of those. `show`: "all", "active" or "closed". A request keeps its key from
+/// active to closed, so its row stays the same element.
+pub fn activity_of(
+    evs: &[Ev],
+    reqs: &[aipro_contract::Req],
+    cleared: u64,
+    n: usize,
+    show: &str,
+) -> Vec<(String, Item)> {
+    let req = |r: &aipro_contract::Req| (format!("r{}", r.id), Item::Req(Box::new(r.clone())));
+    let mut active: Vec<&aipro_contract::Req> = reqs.iter().filter(|r| is_live(r) || is_queued(r)).collect();
+    active.sort_by_key(|r| (is_queued(r), r.at));
+    let mut closed: Vec<(u64, String, Item)> = evs
         .iter()
         .enumerate()
         .map(|(i, e)| (e.at, format!("e{}:{i}", e.at), Item::Ev(e.clone())))
-        .chain(
-            reqs.iter()
-                .filter(|r| r.end > cleared)
-                .map(|r| (r.end, format!("r{}", r.id), Item::Req(Box::new(r.clone())))),
-        )
+        .chain(reqs.iter().filter(|r| r.end > cleared && !is_live(r) && !is_queued(r)).map(|r| {
+            let (k, i) = req(r);
+            (r.end, k, i)
+        }))
         .collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.0));
-    v.into_iter().take(n).map(|(_, k, i)| (k, i)).collect()
+    closed.sort_by_key(|x| std::cmp::Reverse(x.0));
+    let closed = closed.into_iter().take(n).map(|(_, k, i)| (k, i));
+    let active = active.into_iter().map(req);
+    match show {
+        "active" => active.collect(),
+        "closed" => closed.collect(),
+        _ => active.chain(closed).collect(),
+    }
 }
 
 fn kind(k: EvKind) -> (&'static str, &'static str) {
@@ -122,12 +140,10 @@ pub fn Overview() -> View {
     let load = memo(move || reqs.with(|r| load_kept.with(|k| load_per_minute(r, NOW.get(), k.clone(), LOAD_MINUTES))));
     let peak = memo(move || load.with(|l| l.iter().copied().fold(1.0, f64::max)));
     let now = memo(move || models.with(|m| reqs.with(|r| load_ms.with(|l| now_text(m, r, l, NOW.get())))));
-    let queue = memo(move || reqs.with(|r| r.iter().filter(|r| is_queued(r)).cloned().collect::<Vec<_>>()));
-    let shown = memo(move || {
-        reqs.with(|r| lingering(r, NOW.get()).into_iter().map(|s| (s.r.clone(), s.fading)).collect::<Vec<_>>())
-    });
     let cleared = pool::part(|p| &p.cleared);
-    let activity = memo(move || events.with(|e| reqs.with(|r| activity_of(e, r, cleared.get(), 15))));
+    let show = signal(|| "all");
+    let activity = memo(move || events.with(|e| reqs.with(|r| activity_of(e, r, cleared.get(), 15, show.get()))));
+    let active_n = memo(move || reqs.with(|r| r.iter().filter(|r| is_live(r) || is_queued(r)).count()));
 
     rsx! {
         Page { title: "Overview", sub: "Every AI model on this machine, shared by every aio app.",
@@ -160,36 +176,12 @@ pub fn Overview() -> View {
                 }
             }
 
-            // One place for what runs and what waits, always there: the page never shifts as a
-            // queue comes and goes.
-            Group { title: "Requests now",
-                aside: rsx! {
-                    span { class: "dim small", "data-t": "queued",
-                        {queue.with(|q| if q.is_empty() { "nothing queued".to_string() } else { format!("{} queued · all in Requests", q.len()) })}
-                    }
-                },
-                div { class: "reqs-now",
-                    if shown.with(Vec::is_empty) && queue.with(Vec::is_empty) {
-                        Empty { "Idle — nothing is running." }
-                    }
-                    for id in shown.with(|s| ids(s, |s| &s.0.id)) {
-                        div { key: "{id}", class: if shown.with(|s| s.iter().any(|s| s.0.id == id && s.1)) { "fade-out" } else { "fade-in" },
-                            ReqRow { r: shown.with(|s| by_id(s, &id, |s| &s.0.id)).map(|s| s.0) }
-                        }
-                    }
-                    for id in queue.with(|q| ids(&q[..q.len().min(5)], |r| &r.id)) {
-                        ReqRow {
-                            key: "q-{id}",
-                            r: queue.with(|q| by_id(q, &id, |r| &r.id)),
-                            pos: queue.with(|q| q.iter().position(|r| r.id == id).map(|i| i + 1)),
-                        }
-                    }
-                }
-            }
-
+            // One list: what runs, what waits and what closed, always in the same place.
             Group { title: "Activity",
                 aside: Some({
                     rsx! {
+                        span { class: "dim small", "data-t": "active-n", {format!("{} active", active_n.get())} }
+                        Seg { label: "show", value: show, options: SHOW }
                         button { r#type: "button", class: "btn", "data-t": "clear-activity", disabled: activity.with(Vec::is_empty), onclick: |_| {
                                 use pool::Ui;
                                 _ = act!(clear_activity());
@@ -198,13 +190,21 @@ pub fn Overview() -> View {
                         }
                     }
                 }),
-                if activity.with(Vec::is_empty) {
-                    Empty { "Nothing yet — finished requests and model loads show here." }
-                } else {
-                    for (k, item) in activity.get() {
-                        match item {
-                            Item::Ev(e) => { EvRow { key: "{k}", e } }
-                            Item::Req(r) => { ReqRow { key: "{k}", r: Some(*r) } }
+                div { class: "activity",
+                    if activity.with(Vec::is_empty) {
+                        Empty {
+                            {match show.get() {
+                                "active" => "Idle — nothing is running.",
+                                "closed" => "Nothing closed yet — finished requests and model loads show here.",
+                                _ => "Nothing yet — requests and model loads show here.",
+                            }}
+                        }
+                    } else {
+                        for (k, item) in activity.get() {
+                            match item {
+                                Item::Ev(e) => { EvRow { key: "{k}", e } }
+                                Item::Req(r) => { ReqRow { key: "{k}", r: Some(*r) } }
+                            }
                         }
                     }
                 }

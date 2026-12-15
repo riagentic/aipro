@@ -23,9 +23,8 @@ use aio::ui::prelude::*;
 use aio_shell::desktop;
 
 use cells::{broker, pool};
-use fmt::pct;
 use live::{NOW, apps_live, epoch_ms, is_live, now_text};
-use parts::{Dot, heat};
+use parts::Dot;
 
 aio::router!();
 
@@ -126,10 +125,8 @@ fn TabLink(path: &'static str, label: &'static str, icon: &'static str, badge: B
 
 #[component]
 fn Sidebar() -> View {
-    let (hw, reqs) = (pool::part(|p| &p.hw), broker::part(|b| &b.reqs));
+    let reqs = broker::part(|b| &b.reqs);
     let (models, load_ms) = (pool::part(|p| &p.models), broker::part(|b| &b.load_ms));
-    let p = memo(move || hw.with(|h| pct(aipro_runners::hw::vram_used(h), aipro_runners::hw::vram_total(h))));
-    let active = memo(move || reqs.with(|r| r.iter().filter(|r| is_live(r)).count()));
     let now = memo(move || models.with(|m| reqs.with(|r| load_ms.with(|l| now_text(m, r, l, NOW.get())))));
     rsx! {
         nav { class: "side", "aria-label": "Tabs",
@@ -158,11 +155,8 @@ fn Sidebar() -> View {
             for (path, label, icon, badge) in TABS {
                 TabLink { key: "{path}", path, label, icon, badge }
             }
+            // what runs, in a word: memory and counts are the right bar's and Activity's
             div { class: "side-foot",
-                div { class: "meter-t mini",
-                    div { class: heat(p.get()), style: "width: {p}%" }
-                }
-                div { class: "dim small", "VRAM {p}% · {active} active" }
                 div { class: "side-now small", "data-t": "side-now", title: now.with(|n| n.0.clone()),
                     Dot { tone: now.with(|n| n.1), {now.with(|n| n.0.clone())} }
                 }

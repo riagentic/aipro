@@ -934,5 +934,10 @@ input[type="number"] {
   transition: opacity 1s;
 }
 
-/* Requests now: room for a few rows whether or not any run, so the page below never jumps. */
-.reqs-now { min-height: 9rem; }
+/* Overview: the page fills the panel and only Activity scrolls; room for a few rows whatever the
+   filter, so nothing jumps. */
+.main:has(.activity) { overflow: hidden; display: flex; flex-direction: column; }
+.main:has(.activity) > .pg { flex: 1; min-height: 0; width: 100%; box-sizing: border-box; padding-bottom: 16px; }
+.grp:has(.activity) { flex: 1; min-height: 0; }
+.grp:has(.activity) > .grp-b { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.activity { flex: 1; min-height: 12rem; overflow-y: auto; overflow-x: hidden; }
