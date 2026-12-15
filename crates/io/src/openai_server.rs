@@ -9,14 +9,17 @@ use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aipro_contract::{Chunk, Input, ModelInfo, ModelState, Need, Output, Reply, Request, Response, Task, TaskId, V1};
 use aipro_media::media_catalog::KOKORO_VOICES;
-use aipro_sched::openai::{OPENAI_PORT, OPENAI_TASKS, ask_of, completion_of, error_of, reply_of, sse_of, who_of};
+use aipro_sched::openai::{
+    Completion, OPENAI_PORT, OPENAI_TASKS, ask_of, completion_of, error_of, reply_of, sse_of, tool_delta, usage_of,
+    usage_sse, who_of,
+};
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
@@ -207,6 +210,11 @@ struct Stream {
     id: String,
     model: String,
     started: AtomicBool,
+    /// Tool calls went out piece by piece: the end does not send them again.
+    tools_sent: AtomicBool,
+    /// `stream_options.include_usage`: the last line says the tokens.
+    wants_usage: bool,
+    usage: Mutex<Option<(u64, u64)>>,
 }
 
 impl Stream {
@@ -226,6 +234,18 @@ impl Stream {
             Chunk::Delta { text } => {
                 self.begin();
                 self.sse(json!({ "content": text }), None);
+            }
+            Chunk::Reasoning { text } => {
+                self.begin();
+                self.sse(json!({ "reasoning_content": text }), None);
+            }
+            Chunk::Tool { index, id, name, arguments } => {
+                self.begin();
+                self.tools_sent.store(true, Ordering::Relaxed);
+                self.sse(tool_delta(index, id.as_deref(), name.as_deref(), arguments.as_deref()), None);
+            }
+            Chunk::Usage { prompt, completion } => {
+                *self.usage.lock().unwrap_or_else(|e| e.into_inner()) = Some((prompt, completion));
             }
             // An SSE comment: clients skip it, and the line keeps the connection alive however long
             // the queue is.
@@ -247,7 +267,7 @@ impl Stream {
                     Output::Value { value } => reply_of(value).tool_calls,
                     Output::Files { .. } => Vec::new(),
                 };
-                if !calls.is_empty() {
+                if !calls.is_empty() && !self.tools_sent.load(Ordering::Relaxed) {
                     let calls: Vec<Value> = calls
                         .iter()
                         .enumerate()
@@ -256,6 +276,10 @@ impl Stream {
                     self.sse(json!({ "tool_calls": calls }), None);
                 }
                 self.sse(json!({}), Some(if calls.is_empty() { "stop" } else { "tool_calls" }));
+                let usage = *self.usage.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some((prompt, completion)) = usage.filter(|_| self.wants_usage) {
+                    self.put(usage_sse(&self.id, &self.model, now_ms(), prompt, completion));
+                }
             }
         }
         self.put("data: [DONE]\n\n".into());
@@ -308,16 +332,36 @@ async fn chat(app: &App, req: hyper::Request<Incoming>) -> Result<Res, String> {
     };
     let hang = HangUp::new(app, &id);
     if !truthy(body.get("stream")) {
-        let r = app.broker.ask(who, need, ask, Box::new(|_| {})).await; // progress is for streams
+        // progress is for streams; the tokens it took go in the answer
+        let usage = Arc::new(Mutex::new(None));
+        let u = usage.clone();
+        let chunk = move |c: Chunk| {
+            if let Chunk::Usage { prompt, completion } = c {
+                *u.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage_of(prompt, completion));
+            }
+        };
+        let r = app.broker.ask(who, need, ask, Box::new(chunk)).await;
         hang.done();
         return Ok(match r? {
-            Reply::Ok(d) => json_res(200, &completion_of(&d, now_ms())),
+            Reply::Ok(d) => {
+                let usage = usage.lock().unwrap_or_else(|e| e.into_inner()).take();
+                json_res(200, &Completion { usage, ..completion_of(&d, now_ms()) })
+            }
             Reply::Declined(d) => fail(d.kind.as_str(), &d.reason),
         });
     }
     let (tx, rx) = mpsc::unbounded_channel();
     let model = body.get("model").and_then(Value::as_str).unwrap_or("aipro").into();
-    let s = Arc::new(Stream { tx, id, model, started: AtomicBool::new(false) });
+    let wants_usage = body.pointer("/stream_options/include_usage").is_some_and(|v| truthy(Some(v)));
+    let s = Arc::new(Stream {
+        tx,
+        id,
+        model,
+        started: AtomicBool::new(false),
+        tools_sent: AtomicBool::new(false),
+        wants_usage,
+        usage: Mutex::new(None),
+    });
     let w = Arc::downgrade(&s);
     let chunk = move |c: Chunk| {
         if let Some(s) = w.upgrade() {
@@ -555,7 +599,6 @@ mod tests {
     use crate::testing::TempDir;
     use aipro_contract::Progress;
     use std::path::Path;
-    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
 
@@ -582,7 +625,8 @@ mod tests {
         assert!(!from_the_web(&hyper::HeaderMap::new()));
     }
 
-    /// Answers by the last message: "tools", "refuse", "boom", "hang" (until cancelled); else
+    /// Answers by the last message: "tools", "think" (thinks, writes, calls a tool in two pieces,
+    /// counts tokens), "refuse", "boom", "hang" (until cancelled); else
     /// streams "Hel" "lo". Speech: checks the upload / writes audio into `dir`.
     #[derive(Default)]
     struct Fake {
@@ -635,6 +679,22 @@ mod tests {
                         let call =
                             json!({ "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{}" } });
                         Ok(value(json!({ "text": "", "tool_calls": [call] })))
+                    }
+                    "think" => {
+                        chunk(Chunk::Reasoning { text: "hm".into() });
+                        chunk(Chunk::Delta { text: "ok".into() });
+                        let piece = |id: Option<&str>, name: Option<&str>, a: &str| Chunk::Tool {
+                            index: 0,
+                            id: id.map(String::from),
+                            name: name.map(String::from),
+                            arguments: Some(a.into()),
+                        };
+                        chunk(piece(Some("c1"), Some("f"), "{"));
+                        chunk(piece(None, None, "}"));
+                        chunk(Chunk::Usage { prompt: 5, completion: 3 });
+                        let call =
+                            json!({ "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{}" } });
+                        Ok(value(json!({ "text": "ok", "tool_calls": [call] })))
                     }
                     "refuse" => Ok(refused("busy", "no room")),
                     "boom" => Err("broker gone".into()),
@@ -766,6 +826,41 @@ mod tests {
         let (_, b) = post(&h, "/v1/chat/completions", chat_body("boom", true)).await;
         assert_eq!(b, "data: {\"error\":{\"message\":\"broker gone\"}}\n\n");
         assert!(fake.cancelled.lock().unwrap().is_empty());
+        down(h).await;
+    }
+
+    #[tokio::test]
+    async fn thinking_tool_pieces_and_usage_stream_as_they_come() {
+        let d = TempDir::new();
+        let (fake, h) = start(&d).await;
+        let body = json!({ "model": "m", "stream": true, "stream_options": { "include_usage": true },
+            "messages": [{ "role": "user", "content": "think" }] });
+        let (_, b) = post(&h, "/v1/chat/completions", body.to_string()).await;
+        let id = last_id(&fake);
+        let sse = |delta: Value, f: Option<&str>| sse_of(&id, "m", 0, &delta, f);
+        let want = [
+            sse(json!({ "role": "assistant" }), None),
+            sse(json!({ "reasoning_content": "hm" }), None),
+            sse(json!({ "content": "ok" }), None),
+            sse(tool_delta(0, Some("c1"), Some("f"), Some("{")), None),
+            sse(tool_delta(0, None, None, Some("}")), None),
+            sse(json!({}), Some("tool_calls")), // the calls went out in pieces: not again
+            usage_sse(&id, "m", 0, 5, 3),
+            "data: [DONE]\n\n".into(),
+        ];
+        assert_eq!(unclock(&b), want.concat());
+        assert_eq!(
+            tool_delta(0, Some("c1"), Some("f"), Some("{")),
+            json!({ "tool_calls": [
+            { "index": 0, "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{" } }] })
+        );
+        // not asked for: no usage line
+        let (_, b) = post(&h, "/v1/chat/completions", chat_body("think", true)).await;
+        assert!(!b.contains("\"usage\""), "{b}");
+        // whole: the usage in the answer
+        let (_, b) = post(&h, "/v1/chat/completions", chat_body("think", false)).await;
+        let v: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(v["usage"], json!({ "prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8 }));
         down(h).await;
     }
 

@@ -249,6 +249,7 @@ async fn an_ask_streams_its_words_and_answers_what_served_it() {
         match c {
             Chunk::Delta { text } => words.push_str(&text),
             Chunk::Progress(p) => phases.extend(p.phase),
+            other => panic!("a music run streams no {other:?}"),
         }
     }
     assert_eq!(words, "one two three ");

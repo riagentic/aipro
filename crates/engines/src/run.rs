@@ -185,13 +185,22 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
                 text += c;
                 (ctx.chunk)(Chunk::Delta { text: c.into() });
             }
+            if let Some(r) = d["reasoning_content"].as_str().or(d["reasoning"].as_str()).filter(|r| !r.is_empty()) {
+                (ctx.chunk)(Chunk::Reasoning { text: r.into() });
+            }
             if let Some(ts) = d["tool_calls"].as_array() {
-                ts.iter().for_each(|t| add_call(&mut calls, t));
+                ts.iter().for_each(|t| {
+                    add_call(&mut calls, t);
+                    (ctx.chunk)(tool_piece(t, calls.len()));
+                });
                 sp.add(now_ms(), 1);
                 first.get_or_insert_with(now_ms);
             }
             sp.set_total(j["usage"]["completion_tokens"].as_u64().unwrap_or(0));
             prompt = j["usage"]["prompt_tokens"].as_u64().unwrap_or(prompt);
+            if j["usage"].is_object() {
+                (ctx.chunk)(Chunk::Usage { prompt, completion: sp.total() });
+            }
         }
         if sp.total() > 0 && now_ms() - shown > 300 {
             shown = now_ms();
@@ -212,6 +221,18 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
 /// Prompt tokens read per second, given the time to the first token; None without a count.
 fn prefill_rate(prompt: u64, ms: u64) -> Option<f64> {
     (prompt > 0).then(|| prompt as f64 * 1000.0 / ms.max(1) as f64)
+}
+
+/// A streamed tool-call piece as a caller's chunk; `n`: the calls so far (an index-less piece is
+/// the last one's).
+fn tool_piece(t: &Value, n: usize) -> Chunk {
+    let s = |v: &Value| v.as_str().map(String::from);
+    Chunk::Tool {
+        index: t["index"].as_u64().map_or(n.saturating_sub(1) as u32, |i| i as u32),
+        id: s(&t["id"]).filter(|x| !x.is_empty()),
+        name: s(&t["function"]["name"]),
+        arguments: s(&t["function"]["arguments"]),
+    }
 }
 
 /// A streamed tool-call piece into its call: the first piece of index i brings id and name, the
@@ -277,6 +298,20 @@ pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tool_piece_keeps_what_it_brings() {
+        let first = json!({ "index": 1, "id": "c2", "type": "function", "function": { "name": "f", "arguments": "" } });
+        let tool = |index, id: Option<&str>, name: Option<&str>, arguments: Option<&str>| Chunk::Tool {
+            index,
+            id: id.map(String::from),
+            name: name.map(String::from),
+            arguments: arguments.map(String::from),
+        };
+        assert_eq!(tool_piece(&first, 2), tool(1, Some("c2"), Some("f"), Some("")));
+        let more = json!({ "function": { "arguments": "{\"a\":1}" } }); // no index: the last call's
+        assert_eq!(tool_piece(&more, 2), tool(1, None, None, Some("{\"a\":1}")));
+    }
 
     #[test]
     fn a_mid_stream_error_is_the_answers_failure() {

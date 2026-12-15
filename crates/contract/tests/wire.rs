@@ -195,6 +195,13 @@ fn chunk() {
     );
     rt::<Chunk>(r#"{"type":"progress","pct":-1,"phase":"download","rate":0}"#);
     assert!(bad::<Chunk>(r#"{"type":"done"}"#).contains("unknown variant"));
+    // the OpenAI address's kinds: an aio caller, whose decoder knows two, never gets them
+    let think = rt::<Chunk>(r#"{"type":"reasoning","text":"hm"}"#);
+    let tool = rt::<Chunk>(r#"{"type":"tool","index":0,"id":"c1","name":"f","arguments":"{"}"#);
+    let more = rt::<Chunk>(r#"{"type":"tool","index":0,"arguments":"}"}"#);
+    let usage = rt::<Chunk>(r#"{"type":"usage","prompt":5,"completion":3}"#);
+    assert!([think, tool, more, usage].iter().all(|c| !c.classic()));
+    assert!(Chunk::Delta { text: String::new() }.classic() && Chunk::Progress(Progress::default()).classic());
 }
 
 #[test]

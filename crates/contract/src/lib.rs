@@ -588,6 +588,34 @@ pub enum Chunk {
         text: String,
     },
     Progress(Progress),
+    /// The model's thinking, as it comes (OpenAI's `reasoning_content`).
+    Reasoning {
+        text: String,
+    },
+    /// A piece of a tool call, as it comes: the first piece of `index` brings `id` and `name`,
+    /// the rest more of its JSON `arguments`.
+    Tool {
+        index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arguments: Option<String>,
+    },
+    /// The tokens it took, once, at the end.
+    Usage {
+        prompt: u64,
+        completion: u64,
+    },
+}
+
+impl Chunk {
+    /// The kinds every caller has always known (`delta`, `progress`): the rest go only to
+    /// callers that ask for them (the OpenAI address).
+    pub fn classic(&self) -> bool {
+        matches!(self, Chunk::Delta { .. } | Chunk::Progress(_))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

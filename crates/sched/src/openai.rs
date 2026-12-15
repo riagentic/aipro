@@ -137,6 +137,8 @@ pub struct Completion {
     pub created: u64,
     pub model: String,
     pub choices: Vec<Choice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Value>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -169,7 +171,44 @@ pub fn completion_of(r: &Done, now: u64) -> Completion {
         created: now / 1000,
         model: r.served.model.clone(),
         choices: vec![Choice { index: 0, message, finish_reason }],
+        usage: None,
     }
+}
+
+/// OpenAI's `usage`.
+pub fn usage_of(prompt: u64, completion: u64) -> Value {
+    json!({ "prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion })
+}
+
+/// The streamed usage line OpenAI sends last when asked (`stream_options.include_usage`): no
+/// choices, the usage.
+pub fn usage_sse(id: &str, model: &str, now: u64, prompt: u64, completion: u64) -> String {
+    let c = json!({
+        "id": format!("chatcmpl-{id}"),
+        "object": "chat.completion.chunk",
+        "created": now / 1000,
+        "model": model,
+        "choices": [],
+        "usage": usage_of(prompt, completion),
+    });
+    format!("data: {c}\n\n")
+}
+
+/// One streamed tool-call piece as OpenAI's delta.
+pub fn tool_delta(index: u32, id: Option<&str>, name: Option<&str>, arguments: Option<&str>) -> Value {
+    let mut f = Map::new();
+    if let Some(n) = name {
+        f.insert("name".into(), json!(n));
+    }
+    if let Some(a) = arguments {
+        f.insert("arguments".into(), json!(a));
+    }
+    let mut t = json!({ "index": index, "function": f });
+    if let Some(id) = id {
+        t["id"] = json!(id);
+        t["type"] = json!("function");
+    }
+    json!({ "tool_calls": [t] })
 }
 
 #[derive(Serialize)]

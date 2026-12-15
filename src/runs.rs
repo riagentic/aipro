@@ -116,11 +116,14 @@ pub async fn nap(ms: u64) {
 
 pub type Emit = Arc<dyn Fn(Chunk) + Send + Sync>;
 
-/// A run's pieces, as they come: to its caller, then to whoever listens in-process.
+/// A run's pieces, as they come: to whoever listens in-process (the OpenAI address: every kind),
+/// then to its caller (an aio app: the kinds it has always known).
 pub fn emit_to(caller: aio::Parts, subs: Vec<mpsc::UnboundedSender<Chunk>>) -> Emit {
     Arc::new(move |c: Chunk| {
         subs.iter().for_each(|s| _ = s.send(c.clone()));
-        caller.send(c);
+        if c.classic() {
+            caller.send(c);
+        }
     })
 }
 
