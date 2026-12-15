@@ -135,7 +135,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
     }
     // Prefill: the prompt's tokens over the time to the first token.
     let sent = now_ms();
-    let (mut first, mut prompt) = (None::<u64>, 0u64);
+    let (mut first, mut prompt, mut cached) = (None::<u64>, 0u64, 0u64);
     let mut sp = Speedo::default();
     let mut buf: Vec<u8> = vec![];
     let mut text = String::new();
@@ -198,6 +198,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             }
             sp.set_total(j["usage"]["completion_tokens"].as_u64().unwrap_or(0));
             prompt = j["usage"]["prompt_tokens"].as_u64().unwrap_or(prompt);
+            cached = j["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(cached);
             if j["usage"].is_object() {
                 (ctx.chunk)(Chunk::Usage { prompt, completion: sp.total() });
             }
@@ -207,7 +208,7 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             say(&sp, Some("generate"), None, None);
         }
     }
-    say(&sp, None, Some(0.0), first.and_then(|f| prefill_rate(prompt, f - sent)));
+    say(&sp, None, Some(0.0), first.and_then(|f| prefill_rate(prompt.saturating_sub(cached), f - sent)));
     if !done {
         return Err(format!("the answer was cut short: the engine stopped after {} tokens", sp.total()));
     }
@@ -218,10 +219,13 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
     Ok(json!({ "choices": [{ "message": message }] }))
 }
 
-/// Prompt tokens read per second, given the time to the first token; None without a count.
-fn prefill_rate(prompt: u64, ms: u64) -> Option<f64> {
-    (prompt > 0).then(|| prompt as f64 * 1000.0 / ms.max(1) as f64)
+/// Prompt tokens read per second, given the time to the first token; None without a count. Only
+/// the tokens the engine read: a prompt the cache held is no reading (it gave 268 036 tok/s), and
+/// too few new tokens time the first token, not the reading.
+fn prefill_rate(read: u64, ms: u64) -> Option<f64> {
+    (read >= PREFILL_MIN).then(|| read as f64 * 1000.0 / ms.max(1) as f64)
 }
+const PREFILL_MIN: u64 = 256;
 
 /// A streamed tool-call piece as a caller's chunk; `n`: the calls so far (an index-less piece is
 /// the last one's).
@@ -298,6 +302,12 @@ pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefill_counts_only_what_was_read() {
+        assert_eq!(prefill_rate(10_000, 2_000), Some(5_000.0));
+        assert_eq!(prefill_rate(5, 10), None, "a cached prompt is no reading");
+    }
 
     #[test]
     fn a_tool_piece_keeps_what_it_brings() {
