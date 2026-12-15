@@ -150,12 +150,24 @@ fn doing(m: &Model, reqs: &[Req], load_ms: &BTreeMap<String, u64>, now: u64) -> 
     }
 }
 
+/// A context size as people say it: 262144 → "256K", 1048576 → "1M".
+pub fn ctx_text(tokens: u64) -> String {
+    match tokens {
+        t if t >= 1 << 20 && t % (1 << 20) == 0 => format!("{}M", t >> 20),
+        t if t >= 1024 => format!("{}K", t / 1024),
+        t => t.to_string(),
+    }
+}
+
 /// One model in memory: its state, where it runs, what it does.
 #[component]
 fn ModelRow(m: Option<Model>) -> View {
     let Some(m) = m else { return rsx! {} };
     let (reqs, load_ms) = (broker::part(|b| &b.reqs), broker::part(|b| &b.load_ms));
+    let fits = pool::part(|p| &p.fits);
     let place = place_text(&Model { mode: None, ..m.clone() });
+    let id = m.id.clone();
+    let ctx = memo(move || fits.with(|f| f.get(&id).map(|f| ctx_text(f.ctx))));
     let (m2, m3) = (m.clone(), m.clone());
     rsx! {
         div { class: "rail-model", "data-t": "rail-model",
@@ -170,6 +182,9 @@ fn ModelRow(m: Option<Model>) -> View {
                 span { class: "ell",
                     ModeTag { mode: m.mode, ram_b: m.ram_b }
                     " {place}"
+                    if let Some(c) = ctx.get() {
+                        span { "data-t": "rail-ctx", title: "Context: the most tokens one request may hold", " · {c} context" }
+                    }
                 }
                 span { class: "num", {reqs.with(|r| load_ms.with(|l| doing(&m3, r, l, NOW.get())))} }
             }
@@ -309,6 +324,14 @@ pub fn Rail() -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn context_reads_as_people_say_it() {
+        assert_eq!(ctx_text(262_144), "256K");
+        assert_eq!(ctx_text(32_768), "32K");
+        assert_eq!(ctx_text(1 << 20), "1M");
+        assert_eq!(ctx_text(500), "500");
+    }
+
     use super::*;
     use aipro_runners::hw::GpuProc;
 

@@ -566,7 +566,7 @@ fn the_sidebar_and_overview_say_what_runs() {
     assert_eq!(ui.text("now"), "1 running on mid:8b · 1 queued");
     assert_eq!(ui.text("tab-models"), "Models1", "one loaded");
     assert!(ui.text("css=.side-foot").contains("VRAM 8% · 2 active"));
-    assert!(shows(&mut ui, "Queue · 1"));
+    assert_eq!(ui.text("queued"), "1 queued · all in Requests");
     assert!(shows(&mut ui, "1 running"), "the model's row says it serves");
 }
 

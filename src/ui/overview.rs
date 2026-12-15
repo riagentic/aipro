@@ -160,13 +160,26 @@ pub fn Overview() -> View {
                 }
             }
 
-            if queue.with(|q| !q.is_empty()) {
-                Group {
-                    title: queue.with(|q| format!("Queue · {}", q.len())),
-                    aside: rsx! { span { class: "dim small", "all of it in Requests" } },
+            // One place for what runs and what waits, always there: the page never shifts as a
+            // queue comes and goes.
+            Group { title: "Requests now",
+                aside: rsx! {
+                    span { class: "dim small", "data-t": "queued",
+                        {queue.with(|q| if q.is_empty() { "nothing queued".to_string() } else { format!("{} queued · all in Requests", q.len()) })}
+                    }
+                },
+                div { class: "reqs-now",
+                    if shown.with(Vec::is_empty) && queue.with(Vec::is_empty) {
+                        Empty { "Idle — nothing is running." }
+                    }
+                    for id in shown.with(|s| ids(s, |s| &s.0.id)) {
+                        div { key: "{id}", class: if shown.with(|s| s.iter().any(|s| s.0.id == id && s.1)) { "fade-out" } else { "fade-in" },
+                            ReqRow { r: shown.with(|s| by_id(s, &id, |s| &s.0.id)).map(|s| s.0) }
+                        }
+                    }
                     for id in queue.with(|q| ids(&q[..q.len().min(5)], |r| &r.id)) {
                         ReqRow {
-                            key: "{id}",
+                            key: "q-{id}",
                             r: queue.with(|q| by_id(q, &id, |r| &r.id)),
                             pos: queue.with(|q| q.iter().position(|r| r.id == id).map(|i| i + 1)),
                         }
@@ -174,22 +187,10 @@ pub fn Overview() -> View {
                 }
             }
 
-            Group { title: "Active requests",
-                if shown.with(Vec::is_empty) {
-                    Empty { "Idle — nothing is running." }
-                } else {
-                    for id in shown.with(|s| ids(s, |s| &s.0.id)) {
-                        div { key: "{id}", class: if shown.with(|s| s.iter().any(|s| s.0.id == id && s.1)) { "fade-out" } else { "fade-in" },
-                            ReqRow { r: shown.with(|s| by_id(s, &id, |s| &s.0.id)).map(|s| s.0) }
-                        }
-                    }
-                }
-            }
-
             Group { title: "Activity",
-                aside: (!activity.with(Vec::is_empty)).then(|| {
+                aside: Some({
                     rsx! {
-                        button { r#type: "button", class: "btn", "data-t": "clear-activity", onclick: |_| {
+                        button { r#type: "button", class: "btn", "data-t": "clear-activity", disabled: activity.with(Vec::is_empty), onclick: |_| {
                                 use pool::Ui;
                                 _ = act!(clear_activity());
                             },

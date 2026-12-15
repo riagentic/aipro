@@ -933,3 +933,6 @@ input[type="number"] {
   opacity: 0;
   transition: opacity 1s;
 }
+
+/* Requests now: room for a few rows whether or not any run, so the page below never jumps. */
+.reqs-now { min-height: 9rem; }
