@@ -608,6 +608,8 @@ struct Srv {
     gpus: Vec<String>,
     /// The model name it answers to (its `/v1/models`): Strata and Basalt refuse any other.
     served: std::sync::OnceLock<String>,
+    /// The context it was started with, in tokens (0 until then).
+    ctx: AtomicU64,
 }
 
 /// model id → server (loading or loaded).
@@ -752,12 +754,16 @@ async fn try_start(
         plan: p.clone(),
         gpus: on.iter().map(|n| format!("nvidia:{n}")).collect(),
         served: std::sync::OnceLock::new(),
+        ctx: AtomicU64::new(0),
     });
     lock(&SERVERS).insert(id.clone(), srv.clone());
     loading.srv = Some(srv.clone());
-    if let Err(e) = spawn(&proc, r, b, g, room.as_ref(), &on, fit, port).await {
-        proc.stop(GRACE).await; // it could not start
-        return Err(e);
+    match spawn(&proc, r, b, g, room.as_ref(), &on, fit, port).await {
+        Ok(ctx) => srv.ctx.store(ctx, Ordering::SeqCst),
+        Err(e) => {
+            proc.stop(GRACE).await; // it could not start
+            return Err(e);
+        }
     }
     let own = r.own();
     let (n, s) = (on.len(), if on.len() > 1 { "s" } else { "" });
@@ -880,7 +886,7 @@ async fn spawn(
     on: &[&str],
     fit: Fit,
     port: u16,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let (hw, reserves) = {
         let p = POLICY.read().unwrap_or_else(|e| e.into_inner());
         (p.hw.clone(), p.reserves.clone())
@@ -895,7 +901,8 @@ async fn spawn(
             let runs = strata_work().await.join("serve/server.py").to_string_lossy().into_owned();
             let launcher = STRATA.join("llama-master-strata").to_string_lossy().into_owned();
             proc.start(&launcher, &args, Spawn { cwd: Some(STRATA.clone()), runs: Some(runs), ..Spawn::default() })
-                .await
+                .await?;
+            Ok(fit.ctx)
         }
         Runner::Basalt(m) => {
             let gpu = *on.first().ok_or("Basalt: no Blackwell card placed")?;
@@ -905,7 +912,8 @@ async fn spawn(
             let args = basalt_args(m, &pack.to_string_lossy(), gpu, reserve, hybrid, port);
             let runs = BASALT.join(".venv/bin/python").to_string_lossy().into_owned();
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
-            proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await
+            proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await?;
+            Ok(m.ctx)
         }
         Runner::Fitq => {
             let gpu = *on.first().ok_or("TensorFold: no Blackwell card placed")?;
@@ -941,7 +949,8 @@ async fn spawn(
             };
             let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), ctx, port, libs.is_some());
             let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy(), libs.as_deref());
-            proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await
+            proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await?;
+            Ok(ctx)
         }
         Runner::Llama => {
             let mut a: Vec<String> =
@@ -964,7 +973,8 @@ async fn spawn(
             }
             // CUDA<n> = nvidia-smi's n
             let env = vec![("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into())];
-            proc.start(&b.path, &a, Spawn { env, ..Spawn::default() }).await
+            proc.start(&b.path, &a, Spawn { env, ..Spawn::default() }).await?;
+            Ok(fit.ctx)
         }
     }
 }
@@ -1050,6 +1060,7 @@ fn state(m: &mut Model, s: &Srv, vulkan: bool) {
     });
     m.gpus = Some(s.gpus.clone());
     m.ram_b = hybrid.map(|p| p.ram_b);
+    m.ctx = Some(s.ctx.load(Ordering::SeqCst)).filter(|&c| c > 0);
 }
 
 async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
