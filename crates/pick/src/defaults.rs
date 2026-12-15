@@ -14,10 +14,11 @@ const HY_MT2_30B: &str = "llama/Hy-MT2-30B-A3B-Q4_K_M";
 /// engine (aipro_runners::strata) to run at speed.
 const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 
-/// Qwen4-35B-A3B on Basalt (`aipro_runners::basalt`, its own NVFP4 pack): one Blackwell card,
-/// every expert on it, int8 cache to 131K, the DFlash 2 drafter — 195 tok/s prose, 596 code
-/// (llama.master, 2026-12-08, this machine). The text default: switch it here, in one place.
-pub const QWEN4_35B: &str = "llama/Qwen4-35B-A3B-NVFP4";
+/// Swift-Qwen4-35B-A3B Uncensored Heretic, FITQ 4.00 bpw, on TensorFold (`aipro_runners::fitq`): one
+/// Blackwell card, every expert on it from 21.5 GiB free (else GPU + RAM), the DFlash 2 drafter and
+/// suffix drafting — the model and recipe qwen-fitq runs. Listed by its pack's folder. The text and
+/// code default: switch it here, in one place.
+pub const QWEN4_35B: &str = "llama/Swift-Qwen4-35B-A3B-Uncensored-Heretic-FITQ-4.00bpw";
 
 /// Left out: picked by quality and language (speech.say — a voice per language; audio.music — one
 /// engine).
@@ -58,7 +59,7 @@ pub const RECOMMENDED: &[(TaskId, &str)] = &[
 /// is picked automatically (`pick`); the user's own choice for the task replaces every profile.
 pub const TIERED: &[(TaskId, Quality, &str)] = &[
     // Coding and reasoning, fastest to best: Hy-MT2 keeps its general skills at ~180 tok/s on one GPU;
-    // Qwen4-35B-A3B (Basalt, one card) is the default step up; Flash-Next (Strata: GPU + RAM) only
+    // Qwen4-35B-A3B (FITQ, one card) is the default step up; Flash-Next (Strata: GPU + RAM) only
     // where "best" is asked.
     (TaskId::TextCode, Quality::Low, HY_MT2_30B),
     (TaskId::TextCode, Quality::Normal, QWEN4_35B),
@@ -92,8 +93,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qwen4_is_the_text_default_by_its_basalt_pack_name() {
-        assert_eq!(QWEN4_35B, format!("llama/{}", aipro_runners::basalt::QWEN4));
+    fn qwen4_fitq_is_the_text_default_by_its_pack_folder() {
+        let pack = "/opt/models/fitq/Swift-Qwen4-35B-A3B-Uncensored-Heretic-FITQ-4.00bpw/model.fitq";
+        let name = aipro_runners::fitq::fitq_pack(pack).unwrap();
+        assert_eq!(QWEN4_35B, format!("llama/{name}"));
         for t in [TaskId::TextChat, TaskId::TextCode, TaskId::TextReason] {
             assert_eq!(recommended(t), Some(QWEN4_35B), "{t:?}");
             assert_eq!(tiered(t, Quality::Normal).unwrap_or(QWEN4_35B), QWEN4_35B, "{t:?}");

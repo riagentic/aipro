@@ -58,10 +58,6 @@ pub struct BasaltModel {
 /// Basalt's own floor for graphs and scratch, on top of the user's reserve.
 const SCRATCH_MIB: u64 = 700;
 
-/// The model aipro runs on Basalt by default (`aipro_pick::defaults`): its
-/// listed name, the pack's file stem.
-pub const QWEN4: &str = "Qwen4-35B-A3B-NVFP4";
-
 pub static MODELS: [BasaltModel; 2] = [
     BasaltModel {
         title: "Inkling 2 Mini",
@@ -244,7 +240,6 @@ mod tests {
         assert!(!is_basalt_pack(INKLING)); // listed by its GGUF, runs the build's pack
         assert!(basalt_model("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").is_none()); // no GGUF runs
         assert!(basalt_model("/m/Qwen4-35B-A3B-NVFP4.basalt.part").is_none());
-        assert_eq!(PACK.rsplit('/').next().unwrap().strip_suffix(".basalt"), Some(QWEN4));
     }
 
     #[test]
