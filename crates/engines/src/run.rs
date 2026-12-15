@@ -8,9 +8,10 @@ use aipro_io::blobs::{BlobStore, local_input, publish};
 use aipro_io::paths;
 use aipro_io::proc::POLICY;
 use aipro_pick::models::{Model, vram_need};
+use aipro_runners::fitq::{MAX_IMAGES, fitq_pack};
 use aipro_runners::speed::{Speedo, sse_lines};
 use aipro_sched::params::{TEXT_PARAMS, check_params};
-use aipro_sched::tasks::{from_reply, inline_images, to_call};
+use aipro_sched::tasks::{from_reply, inline_images, newest_images, to_call};
 use serde_json::{Map, Value, json};
 
 use crate::engines::engine_for;
@@ -91,7 +92,9 @@ pub async fn open_ai(ctx: &RunCtx) -> Result<Output, String> {
         tokio::task::spawn_blocking(move || inline_images(&ms, read_image)).await.map_err(|e| e.to_string())?
     };
     if let Some(ms) = &i.messages {
-        input.messages = Some(read(ms.clone()).await?);
+        // TensorFold refuses a request past its most images
+        let fitq = ctx.model.path.as_deref().and_then(fitq_pack).is_some();
+        input.messages = Some(read(if fitq { newest_images(ms, MAX_IMAGES) } else { ms.clone() }).await?);
     } else if let (Some(image), Cap::Vision) = (&i.image, ctx.task) {
         let user = aipro_contract::Msg {
             role: aipro_contract::Role::User,

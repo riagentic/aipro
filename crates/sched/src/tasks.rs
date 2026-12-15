@@ -111,6 +111,34 @@ fn base64(b: &[u8]) -> String {
     s
 }
 
+/// `ms` with only its newest `n` images: an older one goes, its message saying so (a model that
+/// reads at most `n` a request refuses the whole request otherwise).
+pub fn newest_images(ms: &[Msg], n: usize) -> Vec<Msg> {
+    let mut left = n;
+    let mut out: Vec<Msg> = ms
+        .iter()
+        .rev()
+        .map(|m| {
+            let Some(images) = m.images.as_ref().filter(|x| !x.is_empty()) else { return m.clone() };
+            let keep = images.len().min(left);
+            left -= keep;
+            if keep == images.len() {
+                return m.clone();
+            }
+            let gone = images.len() - keep;
+            let note = format!(
+                "[{gone} earlier image{} left out: the model reads at most {n} a request]",
+                if gone > 1 { "s" } else { "" }
+            );
+            let content = if m.content.is_empty() { note } else { format!("{}\n{note}", m.content) };
+            let images = images[gone..].to_vec(); // its last ones: the newest
+            Msg { content, images: (!images.is_empty()).then_some(images), ..m.clone() }
+        })
+        .collect();
+    out.reverse();
+    out
+}
+
 /// Local image paths → data URLs (a runtime can't read our paths); `read` reads a file.
 pub fn inline_images<E>(ms: &[Msg], read: impl Fn(&str) -> Result<Vec<u8>, E>) -> Result<Vec<Msg>, E> {
     ms.iter()

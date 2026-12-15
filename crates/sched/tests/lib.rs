@@ -276,3 +276,23 @@ fn tasks_inline_images_local_paths_become_data_urls() {
         ["data:image/png;base64,aGkh", "data:image/jpeg;base64,YWI=", "https://x/y.png"]
     );
 }
+
+#[test]
+fn only_the_newest_images_go() {
+    use aipro_sched::tasks::newest_images;
+    let m = |text: &str, n: usize| Msg {
+        role: Role::User,
+        content: text.into(),
+        images: (n > 0).then(|| (0..n).map(|i| format!("{text}{i}")).collect()),
+        tool_calls: None,
+        tool_call_id: None,
+    };
+    let ms = [m("a", 2), m("b", 0), m("c", 2), m("d", 1)];
+    let got = newest_images(&ms, 4);
+    let shown: Vec<_> = got.iter().map(|m| (m.content.as_str(), m.images.clone().unwrap_or_default())).collect();
+    let note = "[1 earlier image left out: the model reads at most 4 a request]";
+    assert_eq!(shown[0], (format!("a\n{note}").as_str(), vec!["a1".to_string()]));
+    assert_eq!(&got[1..], &ms[1..], "the newest 3 stay as they were");
+    assert_eq!(newest_images(&ms, 5), ms, "under the limit: unchanged");
+    assert_eq!(newest_images(&[m("", 2)], 0)[0].images, None);
+}

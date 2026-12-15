@@ -45,6 +45,9 @@ const OFFLOAD_FIXED_B: u64 = 7_250 * MIB;
 /// pictures, held once grown. Measured: one 448 px image +0.13 GiB, one 2048 px +0.52 GiB, four
 /// 4096 px (the request's 4 096-token budget) +1.23 GiB, the most.
 const IMAGE_B: u64 = 1_536 * MIB;
+/// The most images one request may hold (`--vision-max-images`, its default): [`IMAGE_B`] is
+/// measured at that many. An agent sends its whole history: aipro keeps the newest this many.
+pub const MAX_IMAGES: usize = 4;
 /// One stream's caches (fp8 KV, the drafter's KV) per token, and their fixed part: 0.64 GiB at
 /// 32K, 3.65 GiB at 256K, measured.
 const TOKEN_B: u64 = 14_090;
@@ -129,6 +132,7 @@ pub fn fitq_run(p: &Plan, want: u64, sees: bool) -> (u64, Option<u32>) {
 /// `sees`: its image tower on (`--vision`, off by default).
 pub fn fitq_args(pack: &str, drafter: &str, ctx: u64, port: u16, sees: bool) -> Vec<String> {
     let (ctx, think, port) = (ctx.to_string(), THINKING_RESERVE.to_string(), port.to_string());
+    let images = MAX_IMAGES.to_string();
     [
         "serve",
         pack,
@@ -151,7 +155,7 @@ pub fn fitq_args(pack: &str, drafter: &str, ctx: u64, port: u16, sees: bool) -> 
         &port,
     ]
     .into_iter()
-    .chain(sees.then_some("--vision"))
+    .chain(if sees { vec!["--vision", "--vision-max-images", &images] } else { vec![] })
     .map(String::from)
     .collect()
 }
@@ -277,7 +281,8 @@ mod tests {
     #[test]
     fn reading_images_turns_the_tower_on_and_keeps_its_room() {
         assert!(!fitq_args("/m/p", "/m/d", CONTEXT, 9, false).iter().any(|a| a == "--vision"));
-        assert_eq!(fitq_args("/m/p", "/m/d", CONTEXT, 9, true).last().map(String::as_str), Some("--vision"));
+        let a = fitq_args("/m/p", "/m/d", CONTEXT, 9, true);
+        assert_eq!(a[a.len() - 3..], ["--vision", "--vision-max-images", "4"]);
         let p = fitq_plan(&[23_400 * MIB], 100 * GIB, MAX_CONTEXT, true).unwrap();
         let (seeing, blind) = (fitq_run(&p, MAX_CONTEXT, true).1.unwrap(), fitq_run(&p, MAX_CONTEXT, false).1.unwrap());
         let gave = u64::from(blind - seeing);
