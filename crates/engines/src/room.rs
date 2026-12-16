@@ -25,6 +25,8 @@ pub struct Room {
     pub cuda: Vec<String>,
     pub free_b: Vec<u64>,
     pub plan: Option<Plan>,
+    /// Host RAM free after the RAM margin, as the planner saw it.
+    pub ram_b: u64,
 }
 
 /// A model that plans its own layers (`aipro_runners::llama_plan`): it may go hybrid — GPUs and
@@ -342,6 +344,7 @@ async fn place(
                     cuda: on.iter().map(|g| g.id["nvidia:".len()..].to_string()).collect(),
                     free_b: on.iter().map(|g| free_of(g, &reserves)).collect(),
                     plan,
+                    ram_b: ram.saturating_sub(RAM_HEAD_B),
                 };
                 return Ok((room, on, show));
             }

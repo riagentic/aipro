@@ -29,8 +29,9 @@ use aipro_runners::basalt::{
     BasaltModel, basalt_args, basalt_cards, basalt_model, basalt_need_b, basalt_plan, is_basalt_pack,
 };
 use aipro_runners::fitq::{
-    CONTEXT as FITQ_CONTEXT, DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, fitq_args, fitq_env, fitq_healthy, fitq_need_b,
-    fitq_pack, fitq_plan, fitq_run, fitq_sees,
+    CONTEXT as FITQ_CONTEXT, DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, PLE_ANON_RAM_B, fitq_args, fitq_cache_gib,
+    fitq_env, fitq_healthy, fitq_need_b, fitq_pack, fitq_parallel, fitq_parallel_suggestion, fitq_plan, fitq_run,
+    fitq_sees,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
@@ -48,7 +49,7 @@ use crate::cublas::{cublas13, lib_path};
 use crate::download::{download, downloading, fetch_entry, untar};
 use crate::engines::Engine;
 use crate::events::event;
-use crate::fitq_engine::{fitq_full, full_bin};
+use crate::fitq_engine::{disk_ok, fitq_full, full_bin, remember_disk_bad};
 use crate::flight::{Flights, Say};
 use crate::room::{Planner, Room, Turn, ensure_room_on, hybrid_ended};
 use crate::run::{Progress, RunCtx, open_ai};
@@ -183,6 +184,19 @@ fn data_home() -> PathBuf {
 /// `$AIPRO_FITQ_BIN`, if set.
 fn fitq_named() -> Option<PathBuf> {
     std::env::var_os("AIPRO_FITQ_BIN").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Remember that the resolved FITQ engine binary's disk prompt tier failed its probe with a
+/// DFlash2 stream, so the next load skips it; a new binary size or mtime clears the marker.
+fn remember_fitq_disk_bad() {
+    let legacy = |root: PathBuf| root.join("fitq/engine").join(FITQ_ENGINE_ID).join("tensorfold-native");
+    let mut bins = vec![full_bin(), legacy(paths::home().join("engines")), legacy(data_home())];
+    bins.extend(fitq_named());
+    for b in bins {
+        if b.is_file() {
+            remember_disk_bad(&b);
+        }
+    }
 }
 
 /// `tensorfold-native`: AIPRO_FITQ_BIN, else aipro's full release, else aipro's own, else where a
@@ -690,8 +704,10 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
     // a past llama.cpp load had to shrink to does not apply to them.
     let was = if r == Runner::Llama { pool.fit(&id) } else { None };
     let mut fit = was.map_or(Fit { ctx: base, extra_b: 0 }, |w| Fit { ctx: w.ctx.min(base), ..w });
+    let mut fitq_disk = r == Runner::Fitq;
+    let mut parallel_cap: Option<u32> = None;
     for tries in 0.. {
-        let (fault, err) = match try_start(&load, &r, l.as_deref(), fit, &say).await? {
+        let (fault, err) = match try_start(&load, &r, l.as_deref(), fit, &say, fitq_disk, parallel_cap).await? {
             Ok(srv) => {
                 let plain = fit.ctx == base && fit.extra_b == 0;
                 let changed = if plain { was.is_some() } else { was != Some(fit) };
@@ -702,6 +718,27 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
             }
             Err(f) => f,
         };
+        // Too many streams for the room this card leaves: the engine names the count that fits.
+        if r == Runner::Fitq
+            && let Some(n) = fitq_parallel_suggestion(&err)
+            && parallel_cap.is_none_or(|old| n < old)
+        {
+            parallel_cap = Some(n);
+            let note = format!("too many streams for this card — trying --parallel {n}");
+            event(&id, EvKind::Retry, &note);
+            say(Progress::new("load", Some(-1.0), Some(note)));
+            continue;
+        }
+        // TensorFold 1b61bf0da's disk-tier probe hashes a DFlash2 stream wrongly (ProbeUnmarked):
+        // remember it for this binary and retry the same plan with RAM prompt states and Recall.
+        if r == Runner::Fitq && fitq_disk && err.contains("ProbeUnmarked") {
+            remember_fitq_disk_bad();
+            fitq_disk = false;
+            let note = "disk prompt cache probe failed — retrying with RAM cache";
+            event(&id, EvKind::Retry, note);
+            say(Progress::new("load", Some(-1.0), Some(note.into())));
+            continue;
+        }
         let next = fault.filter(|_| l.is_some() && tries < MAX_TRIES).and_then(|f| next_fit(f, fit));
         let Some(next) = next else {
             event(&id, EvKind::Failed, &plain(&err));
@@ -726,6 +763,8 @@ async fn try_start(
     l: Option<&Layout>,
     fit: Fit,
     say: &Say<Progress>,
+    fitq_disk: bool,
+    parallel_cap: Option<u32>,
 ) -> Result<Result<Arc<Srv>, Failed>, String> {
     let (id, g, b) = (&load.model.id, &load.g, &load.b);
     say(Progress::new("load", Some(-1.0), Some("making room".into())));
@@ -758,7 +797,7 @@ async fn try_start(
     });
     lock(&SERVERS).insert(id.clone(), srv.clone());
     loading.srv = Some(srv.clone());
-    match spawn(&proc, r, b, g, room.as_ref(), &on, fit, port).await {
+    match spawn(&proc, r, b, g, room.as_ref(), &on, fit, port, fitq_disk, parallel_cap).await {
         Ok(ctx) => srv.ctx.store(ctx, Ordering::SeqCst),
         Err(e) => {
             proc.stop(GRACE).await; // it could not start
@@ -808,11 +847,19 @@ async fn try_start(
         }
         if !proc.running() {
             let log = proc.log();
+            let probe = log.iter().any(|l| l.contains("ProbeUnmarked"));
             let why = failure_from_log(&log);
             let why = if why.is_empty() {
                 format!("{} exited loading {}", own.unwrap_or("llama-server"), g.name)
             } else {
                 why
+            };
+            let why = if probe && !why.contains("ProbeUnmarked") { format!("ProbeUnmarked: {why}") } else { why };
+            let hint = log.iter().rev().map(String::as_str).find(|l| fitq_parallel_suggestion(l).is_some());
+            let why = match hint {
+                Some(l) if !why.contains("serve --parallel") && why.is_empty() => l.to_string(),
+                Some(l) if !why.contains("serve --parallel") => format!("{why}: {l}"),
+                _ => why,
             };
             let lines: Vec<&str> = log.iter().map(String::as_str).collect();
             return Ok(Err((if own.is_some() { None } else { fault_of(&lines) }, why))); // places itself: no ladder
@@ -886,6 +933,8 @@ async fn spawn(
     on: &[&str],
     fit: Fit,
     port: u16,
+    fitq_disk: bool,
+    parallel_cap: Option<u32>,
 ) -> Result<u64, String> {
     let (hw, reserves) = {
         let p = POLICY.read().unwrap_or_else(|e| e.into_inner());
@@ -947,8 +996,27 @@ async fn spawn(
                 }
                 None => None,
             };
-            let args = fitq_args(&pack.to_string_lossy(), &drafter.to_string_lossy(), ctx, port, libs.is_some());
-            let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy(), libs.as_deref());
+            let free_b = room.and_then(|r| r.free_b.first().copied()).unwrap_or(0);
+            let ram_b = room.map_or(0, |r| r.ram_b);
+            let parallel = fitq_parallel(plan, ctx, free_b, g.sees);
+            let parallel = parallel_cap.map_or(parallel, |cap| parallel.min(cap));
+            let cache_gib = fitq_cache_gib(ram_b);
+            let cache_dir = paths::home().join("engines").join("fitq").join("prompt-cache");
+            let cache_dir = cache_dir.to_string_lossy().into_owned();
+            let disk = fitq_disk && disk_ok(&bin);
+            let args = fitq_args(
+                &pack.to_string_lossy(),
+                &drafter.to_string_lossy(),
+                ctx,
+                parallel,
+                cache_gib,
+                &cache_dir,
+                disk,
+                port,
+                libs.is_some(),
+            );
+            let ple_ram = ram_b >= PLE_ANON_RAM_B;
+            let env = fitq_env(gpu, plan, lines, &profile.to_string_lossy(), libs.as_deref(), ple_ram);
             proc.start(&bin.to_string_lossy(), &args, Spawn { env, ..Spawn::default() }).await?;
             Ok(ctx)
         }
@@ -1376,11 +1444,11 @@ mod tests {
     #[test]
     fn unplanned_splits_by_room() {
         let b = Bin { path: String::new(), kind: Kind::Cuda, adopted: false };
-        let room = Room { cuda: vec!["0".into(), "1".into()], free_b: vec![20 * GB, GB], plan: None };
+        let room = Room { cuda: vec!["0".into(), "1".into()], free_b: vec![20 * GB, GB], plan: None, ram_b: 0 };
         assert_eq!(unplanned(&b, Some(&room)), ["-ngl", "999", "-dev", "CUDA0,CUDA1", "-ts", "18,1"]);
         assert_eq!(unplanned(&b, None), ["-ngl", "999"]);
         let vk = Bin { kind: Kind::Vulkan, ..b };
-        let one = Room { cuda: vec!["0".into()], free_b: vec![GB], plan: None };
+        let one = Room { cuda: vec!["0".into()], free_b: vec![GB], plan: None, ram_b: 0 };
         assert_eq!(unplanned(&vk, Some(&one)), ["-ngl", "999"]);
     }
 
