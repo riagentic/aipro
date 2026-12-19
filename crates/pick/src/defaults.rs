@@ -14,9 +14,10 @@ const HY_MT2_30B: &str = "llama/Hy-MT2-30B-A3B-Q4_K_M";
 /// engine (aipro_runners::strata) to run at speed.
 const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 
-/// Muse Glimmer 1.5 (Meta, dense 30B, 1M context, always reasons), Unsloth's UD-Q4_K_XL — converted
-/// from Meta's INT4 quantization-aware checkpoint, so 4 bits is its native precision — on llama.cpp
-/// with its DFlash 2 drafter beside it. Ahead of Qwen4-35B-A3B on Meta's table (AA index 34 vs 25,
+/// Muse Glimmer 1.5 (Meta, dense 30B, 1M context, always reasons). On a Blackwell card with Basalt
+/// built it runs Meta's NVFP4 release from Basalt's pack (aipro_runners::basalt: ~40% faster prose
+/// and chat, 2-3x faster prompts); elsewhere this file, Unsloth's UD-Q4_K_XL from Meta's INT4
+/// quantization-aware checkpoint, on llama.cpp with its DFlash 2 drafter beside it. Ahead of Qwen4-35B-A3B on Meta's table (AA index 34 vs 25,
 /// Terminal-Bench 34.9 vs 21.2, DeepSWE 74.1 vs 63.0) in a third of the output tokens. The text and
 /// code default: switch it here, in one place.
 pub const MUSE_GLIMMER: &str = "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL";

@@ -14,6 +14,11 @@
 //!   drafter 195.1 / 595.6; a layer split over two cards 137.3 / 150.0 (the
 //!   split falls back to the MTP drafter); peer mode refused by Basalt. So
 //!   one card, always: a second card adds room, not speed.
+//! - Muse Glimmer 1.5 30B (2026-12-19, Basalt v0.10.0, int8 cache, DFlash 2
+//!   drafter, the same card and chat requests, median of 3): prose / code /
+//!   chat 58.8 / 169.2 / 73.6 tok/s against llama.cpp's 41.4 / 169.4 / 52.2
+//!   (UD-Q4_K_XL with its DFlash 2 GGUF), and prompts read 2.3-3.5x faster
+//!   (2,302-3,536 tok/s against 1,005-1,145, 15K and 75K tokens).
 
 use std::sync::LazyLock;
 
@@ -58,7 +63,7 @@ pub struct BasaltModel {
 /// Basalt's own floor for graphs and scratch, on top of the user's reserve.
 const SCRATCH_MIB: u64 = 700;
 
-pub static MODELS: [BasaltModel; 2] = [
+pub static MODELS: [BasaltModel; 3] = [
     BasaltModel {
         title: "Inkling 2 Mini",
         // A fine-tune (`-Uncensored-`, `-Heretic-`) is other weights:
@@ -102,6 +107,34 @@ pub static MODELS: [BasaltModel; 2] = [
         // The n-gram table's rows from RAM, not the SSD; image input on
         // (`dynamic` borrows expert slots only while it reads an image).
         args: &["--ple-io", "ram", "--vision", "dynamic"],
+    },
+    BasaltModel {
+        title: "Muse Glimmer 1.5 30B",
+        // Official quantizations and Basalt's pack stand for it: any of them
+        // runs Meta's NVFP4 release, bit for bit (`jesdga/Muse-Glimmer-1.5-
+        // Basalt`). The pack is not listed by itself; the GGUF is the
+        // fallback where Basalt does not run (llama.cpp + its DFlash 2 GGUF).
+        files: r"(?i-u)^Muse-Glimmer-1\.5-30B-(?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|NVFP4)(?:-\d{5}-of-\d{5})?\.(?:gguf|basalt)$",
+        build_pack: Some("Muse-Glimmer-1.5-30B-NVFP4.basalt"),
+        // int8: Basalt's measured default (top-1 93.09% against BF16); the
+        // 13 global layers grow with the context, the 39 window rings do not.
+        kv: "int8",
+        // Basalt's own refusals at 4 slots: 2,887 MiB at 131,072, 5,539 at
+        // 524,288 — 7,072 B a token over a 2,003 MiB floor.
+        kv_tok_b: 7_072,
+        // What llama.cpp ran before, at 4 requests at once; 512K at 4 slots
+        // would leave ~0.4 GiB of a 24 GB card.
+        ctx: 262_144,
+        // Dense: weights, drafter and graphs (17,194 MiB: a 24,467 MiB card
+        // with 3,728 used offered 2,845 past them and the 700 reserve) and
+        // the 4 slots' windows (the 2,003 MiB floor).
+        resident_b: (17_194 + 2_003) * MIB,
+        hybrid_floor_b: None,
+        // Basalt's page-locked checkpoint pool (4 GiB) and the server.
+        ram_b: 6_000_000_000,
+        hybrid_ram_b: 6_000_000_000,
+        mmap_experts: false,
+        args: &["--max-running", "4"],
     },
 ];
 
@@ -281,6 +314,28 @@ mod tests {
         assert_eq!(basalt_plan(m, &[19 * GB], 100 * GB), None);
         let p = basalt_plan(m, &[21 * GB, 21 * GB], 100 * GB).unwrap();
         assert_eq!((p.vram_b, p.hybrid), (vec![20 << 30, 0], false));
+    }
+
+    #[test]
+    fn muse_glimmer_official_files_run_basalts_pack_on_one_card() {
+        let m = basalt_model("/m/Muse-Glimmer-1.5-30B/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf").unwrap();
+        assert_eq!(m.title, "Muse Glimmer 1.5 30B");
+        assert_eq!(basalt_model("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt"), Some(m));
+        assert!(!is_basalt_pack("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt"), "the GGUF is the entry");
+        for f in [
+            "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+            "Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
+            "Muse-Glimmer-30B-Q4_K_M.gguf",
+        ] {
+            assert!(basalt_model(f).is_none(), "{f}");
+        }
+        // 19,197 + 262,144 × 7,072 B + 700 MiB: 21,665 MiB, on the headless card's ~24,000 free
+        assert_eq!(basalt_need_b(m), 21_665 * MIB);
+        assert_eq!(basalt_plan(m, &[20 * GB], 100 * GB), None, "no GPU + RAM for a dense model");
+        let p = basalt_plan(m, &[23 * GB, 20 * GB], 100 * GB).unwrap();
+        assert_eq!((p.vram_b, p.hybrid), (vec![basalt_need_b(m), 0], false));
+        let a = basalt_args(m, "/b/packs/p.basalt", "1", 0, false, 9);
+        assert_eq!([at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running")], ["int8", "262144", "4"]);
     }
 
     #[test]

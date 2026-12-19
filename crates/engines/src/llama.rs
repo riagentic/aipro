@@ -5,8 +5,8 @@
 //! default per task when none can. Binary: adopts a working local build, else downloads the
 //! official release (CUDA on NVIDIA, Vulkan on other GPUs, else CPU).
 //!
-//! The runner per model: Basalt on a Blackwell card (built) for an official Inkling 2 Mini (its
-//! pack verified) and for Basalt's own Qwen4-35B-A3B packs (listed as models of their own); TensorFold
+//! The runner per model: Basalt on a Blackwell card (built) for an official Inkling 2 Mini or Muse
+//! Glimmer 1.5 file (its pack verified) and for Basalt's own Qwen4-35B-A3B packs (listed as models of their own); TensorFold
 //! on a Blackwell card for Qwen4-35B-A3B FITQ packs (listed by their folder, the engine and the
 //! drafter here); Strata for the Qwen3.8-Flash-Next files it has kernels for (built); else
 //! llama.cpp, its layers placed from the GGUF header, and a load that still runs out of memory
