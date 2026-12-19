@@ -159,7 +159,7 @@ async fn basalt_packs() -> Vec<Gguf> {
             }
             let name = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let quant = name.rsplit('-').next().unwrap_or("").to_string();
-            out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant, sees: true });
+            out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, draft: None, quant, sees: true });
         }
     }
     out
@@ -246,7 +246,7 @@ async fn fitq_packs() -> Vec<Gguf> {
             if seen.insert(real) {
                 let config = f.path.with_file_name("config.json");
                 let sees = tokio::fs::read_to_string(config).await.is_ok_and(|c| fitq_sees(&c));
-                out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, quant: "FITQ".into(), sees });
+                out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, draft: None, quant: "FITQ".into(), sees });
             }
         }
     }
@@ -777,7 +777,8 @@ async fn try_start(
     let (id, g, b) = (&load.model.id, &load.g, &load.b);
     say(Progress::new("load", Some(-1.0), Some("making room".into())));
     let mut loading = Loading { id: id.clone(), srv: None, armed: true };
-    let adapter_b = size_of(g.mmproj.as_deref()).await; // the vision adapter: on the first GPU
+    // the vision adapter and the drafter: on the first GPU
+    let adapter_b = size_of(g.mmproj.as_deref()).await + size_of(g.draft.as_deref()).await;
     let room = if b.kind == Kind::Cuda { Some(make_room(load, r, l, fit, adapter_b).await?) } else { None };
     let (room, turn): (Option<Room>, Option<Turn>) = room.map_or((None, None), |(r, t)| (Some(r), Some(t)));
     let p = room.as_ref().and_then(|r| r.plan.clone());
@@ -1047,12 +1048,21 @@ async fn spawn(
             if let Some(m) = &g.mmproj {
                 a.extend(["--mmproj".into(), m.clone()]);
             }
+            if let Some(d) = &g.draft {
+                a.extend(draft_args(d));
+            }
             // CUDA<n> = nvidia-smi's n
             let env = vec![("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into())];
             proc.start(&b.path, &a, Spawn { env, ..Spawn::default() }).await?;
             Ok(fit.ctx)
         }
     }
+}
+
+/// A DFlash 2 drafter: lossless (the model checks every drafted token), 15 tokens a step (Meta:
+/// shorter drafts were slower on Muse Glimmer 1.5).
+fn draft_args(path: &str) -> [String; 6] {
+    ["-md", path, "--spec-type", "draft-dflash2", "--spec-draft-n-max", "15"].map(String::from)
 }
 
 /// The recipe's ranking of Qwen4-35B-A3B's experts, most used first: hybrid keeps the top of it on
@@ -1512,6 +1522,7 @@ mod tests {
             path: path.to_string_lossy().into_owned(),
             size_b,
             mmproj: None,
+            draft: None,
             quant: String::new(),
             sees: false,
         };

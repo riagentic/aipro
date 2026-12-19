@@ -371,6 +371,9 @@ pub struct Gguf {
     pub size_b: u64,
     /// Vision adapter in the same folder.
     pub mmproj: Option<String>,
+    /// DFlash 2 drafter in the same folder (`dflash-<model>.gguf`, Muse Glimmer 1.5's).
+    #[serde(default)]
+    pub draft: Option<String>,
     pub quant: String,
     /// Reads images itself, no adapter (a Basalt pack, a FITQ pack with its vision tower).
     #[serde(default)]
@@ -378,10 +381,11 @@ pub struct Gguf {
 }
 
 static MMPROJ: LazyLock<Regex> = LazyLock::new(|| re("(?i)mmproj"));
-static MTP: LazyLock<Regex> = LazyLock::new(|| re("(?i)/mtp-[^/]*$"));
+static MTP: LazyLock<Regex> = LazyLock::new(|| re("(?i)/(?:mtp|dflash)-[^/]*$"));
+static DFLASH: LazyLock<Regex> = LazyLock::new(|| re("(?i)/dflash-[^/]*$"));
 
 /// GGUF files on disk → runnable models. Shards merge into one; vision adapters (mmproj) attach to
-/// their folder's model; drafts (mtp-) skip.
+/// their folder's model; drafts (mtp-, dflash-) are not models: a dflash- one attaches like mmproj.
 pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
     let ggufs: Vec<&FileSize> = files.iter().filter(|f| f.path.ends_with(".gguf")).collect();
     // JS `p.slice(p.lastIndexOf("/"))`: without a slash, the last character only.
@@ -403,7 +407,15 @@ pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
         let shard = SHARD.captures(stem).map(|c| (c[1].to_string(), c[2].parse::<i64>().unwrap_or(0)));
         let name = SHARD.replace(stem, "").into_owned();
         let i = out.iter().position(|g| g.name == name).unwrap_or_else(|| {
-            out.push(Gguf { quant: quant_of(&name), name, path: String::new(), size_b: 0, mmproj: None, sees: false });
+            out.push(Gguf {
+                quant: quant_of(&name),
+                name,
+                path: String::new(),
+                size_b: 0,
+                mmproj: None,
+                draft: None,
+                sees: false,
+            });
             missing.push(shard.as_ref().map_or(0, |s| s.1));
             out.len() - 1
         });
@@ -416,6 +428,12 @@ pub fn group_gguf(files: &[FileSize]) -> Vec<Gguf> {
         if g.mmproj.is_none() {
             g.mmproj =
                 ggufs.iter().find(|x| adapter(&x.path) && dir_of(&x.path) == dir_of(&f.path)).map(|x| x.path.clone());
+        }
+        if g.draft.is_none() {
+            g.draft = ggufs
+                .iter()
+                .find(|x| DFLASH.is_match(&x.path) && dir_of(&x.path) == dir_of(&f.path))
+                .map(|x| x.path.clone());
         }
     }
     let mut missing = missing.into_iter();

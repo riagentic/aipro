@@ -61,18 +61,19 @@ fn group_gguf_shards_merge_adapters_attach_drafts_skip() {
         f("/m/x-00001-of-00002.gguf", 3),
         f("/m/mmproj-x-F16.gguf", 1),
         f("/m/mtp-x.gguf", 1),
+        f("/m/dflash-x-Q4_K_M.gguf", 1),
         f("/n/y-Q4_K_M.gguf", 2),
         f("/m/notes.txt", 1),
     ]);
     let rows: Vec<_> = gs
         .iter()
-        .map(|g| (g.name.as_str(), g.path.as_str(), g.size_b, g.mmproj.as_deref(), g.quant.as_str()))
+        .map(|g| (g.name.as_str(), g.path.as_str(), g.size_b, g.mmproj.as_deref(), g.draft.as_deref()))
         .collect();
     assert_eq!(
         rows,
         [
-            ("x", "/m/x-00001-of-00002.gguf", 7, Some("/m/mmproj-x-F16.gguf"), ""),
-            ("y-Q4_K_M", "/n/y-Q4_K_M.gguf", 2, None, "Q4_K_M"),
+            ("x", "/m/x-00001-of-00002.gguf", 7, Some("/m/mmproj-x-F16.gguf"), Some("/m/dflash-x-Q4_K_M.gguf")),
+            ("y-Q4_K_M", "/n/y-Q4_K_M.gguf", 2, None, None),
         ]
     );
 }
