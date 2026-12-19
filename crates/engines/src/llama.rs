@@ -390,8 +390,16 @@ fn ranked(own: Vec<String>, adopt: Vec<String>, nvidia: bool) -> Vec<Bin> {
         .map(|(path, adopted)| Bin { kind: kind_of(&path), path, adopted })
         .filter(|b| nvidia || b.kind != Kind::Cuda)
         .collect();
-    bins.sort_by_key(|b| (b.adopted, b.kind, !b.path.contains("master")));
+    bins.sort_by_key(|b| (b.adopted, b.kind, !build_name(&b.path).contains("master")));
     bins
+}
+
+/// The build's own folder name (`<…>/builds/<name>/…`, else the binary's folder): never the whole
+/// path, whose `.llama-master` made every build look like master. Pure.
+fn build_name(path: &str) -> &str {
+    let mut parts = path.split('/');
+    let under_builds = parts.by_ref().skip_while(|c| *c != "builds").nth(1);
+    under_builds.unwrap_or_else(|| path.rsplit('/').nth(1).unwrap_or(""))
 }
 
 /// Every `llama-server` file under `dir`, `depth` folders down (links not followed).
@@ -1422,7 +1430,10 @@ mod tests {
     #[test]
     fn binaries_ranked() {
         let own = vec!["/a/bin/b1-cpu/llama-server".into(), "/a/bin/b1-cuda/llama-server".into()];
-        let adopt = vec!["/l/builds/pr-cuda/llama-server".into(), "/l/builds/master-cuda/llama-server".into()];
+        let adopt = vec![
+            "/h/.llama-master/data/files/builds/source-pr27754-cuda/bin/llama-server".into(),
+            "/h/.llama-master/data/files/builds/source-master-cuda/bin/llama-server".into(),
+        ];
         let r = ranked(own.clone(), adopt.clone(), true);
         let paths: Vec<&str> = r.iter().map(|b| b.path.as_str()).collect();
         assert_eq!(
@@ -1430,8 +1441,8 @@ mod tests {
             [
                 "/a/bin/b1-cuda/llama-server",
                 "/a/bin/b1-cpu/llama-server",
-                "/l/builds/master-cuda/llama-server",
-                "/l/builds/pr-cuda/llama-server"
+                "/h/.llama-master/data/files/builds/source-master-cuda/bin/llama-server",
+                "/h/.llama-master/data/files/builds/source-pr27754-cuda/bin/llama-server"
             ]
         );
         assert!(r[2].adopted && !r[0].adopted);
