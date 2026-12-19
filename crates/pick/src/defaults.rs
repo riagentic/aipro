@@ -14,22 +14,23 @@ const HY_MT2_30B: &str = "llama/Hy-MT2-30B-A3B-Q4_K_M";
 /// engine (aipro_runners::strata) to run at speed.
 const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 
-/// Swift-Qwen4-35B-A3B Uncensored Heretic, FITQ 4.00 bpw, on TensorFold (`aipro_runners::fitq`): one
-/// Blackwell card, every expert on it from 21.5 GiB free (else GPU + RAM), the DFlash 2 drafter and
-/// suffix drafting — the model and recipe qwen-fitq runs. Listed by its pack's folder. The text and
+/// Muse Glimmer 1.5 (Meta, dense 30B, 1M context, always reasons), Unsloth's UD-Q4_K_XL — converted
+/// from Meta's INT4 quantization-aware checkpoint, so 4 bits is its native precision — on llama.cpp
+/// with its DFlash 2 drafter beside it. Ahead of Qwen4-35B-A3B on Meta's table (AA index 34 vs 25,
+/// Terminal-Bench 34.9 vs 21.2, DeepSWE 74.1 vs 63.0) in a third of the output tokens. The text and
 /// code default: switch it here, in one place.
-pub const QWEN4_35B: &str = "llama/Swift-Qwen4-35B-A3B-Uncensored-Heretic-FITQ-4.00bpw";
+pub const MUSE_GLIMMER: &str = "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
 
 /// Left out: picked by quality and language (speech.say — a voice per language; audio.music — one
 /// engine).
 pub const RECOMMENDED: &[(TaskId, &str)] = &[
-    (TaskId::TextChat, QWEN4_35B),
-    // Translation stays with the model that won the translation suite. Labels too: no eval of
-    // Qwen4 on them yet, and Hy-MT2 got 6/6 small and fast.
+    (TaskId::TextChat, MUSE_GLIMMER),
+    // Translation stays with the model that won the translation suite. Labels too: Hy-MT2 got 6/6
+    // small and fast, and Muse Glimmer reasons before every answer (no off switch).
     (TaskId::TextTranslate, HY_MT2_30B),
     (TaskId::TextClassify, HY_MT2_30B),
-    (TaskId::TextCode, QWEN4_35B),
-    (TaskId::TextReason, QWEN4_35B),
+    (TaskId::TextCode, MUSE_GLIMMER),
+    (TaskId::TextReason, MUSE_GLIMMER),
     // 7/8 on the vision check (cs + en: OCR, receipt, chart, table, UI, count), and fits beside
     // Hy-MT2; gemma-4 26B (7/8) serves quality "best".
     (TaskId::VisionRead, "llama/gemma-3-12b-it-Q8_0"),
@@ -59,13 +60,13 @@ pub const RECOMMENDED: &[(TaskId, &str)] = &[
 /// is picked automatically (`pick`); the user's own choice for the task replaces every profile.
 pub const TIERED: &[(TaskId, Quality, &str)] = &[
     // Coding and reasoning, fastest to best: Hy-MT2 keeps its general skills at ~180 tok/s on one GPU;
-    // Qwen4-35B-A3B (FITQ, one card) is the default step up; Flash-Next (Strata: GPU + RAM) only
+    // Muse Glimmer 1.5 is the default step up; Flash-Next (Strata: GPU + RAM) only
     // where "best" is asked.
     (TaskId::TextCode, Quality::Low, HY_MT2_30B),
-    (TaskId::TextCode, Quality::Normal, QWEN4_35B),
+    (TaskId::TextCode, Quality::Normal, MUSE_GLIMMER),
     (TaskId::TextCode, Quality::Best, QWEN38_FLASH_NEXT),
     (TaskId::TextReason, Quality::Low, HY_MT2_30B),
-    (TaskId::TextReason, Quality::Normal, QWEN4_35B),
+    (TaskId::TextReason, Quality::Normal, MUSE_GLIMMER),
     (TaskId::TextReason, Quality::Best, QWEN38_FLASH_NEXT),
     // 7/8 on the vision check, 0.5–1.2 s an image; Qwen3.8 27B: 5/8.
     (TaskId::VisionRead, Quality::Best, "llama/gemma-4-26B-A4B-it-UD-Q8_K_XL"),
@@ -93,13 +94,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qwen4_fitq_is_the_text_default_by_its_pack_folder() {
-        let pack = "/opt/models/fitq/Swift-Qwen4-35B-A3B-Uncensored-Heretic-FITQ-4.00bpw/model.fitq";
-        let name = aipro_runners::fitq::fitq_pack(pack).unwrap();
-        assert_eq!(QWEN4_35B, format!("llama/{name}"));
+    fn muse_glimmer_is_the_text_default() {
         for t in [TaskId::TextChat, TaskId::TextCode, TaskId::TextReason] {
-            assert_eq!(recommended(t), Some(QWEN4_35B), "{t:?}");
-            assert_eq!(tiered(t, Quality::Normal).unwrap_or(QWEN4_35B), QWEN4_35B, "{t:?}");
+            assert_eq!(recommended(t), Some(MUSE_GLIMMER), "{t:?}");
+            assert_eq!(tiered(t, Quality::Normal).unwrap_or(MUSE_GLIMMER), MUSE_GLIMMER, "{t:?}");
         }
         assert_eq!(recommended(TaskId::TextTranslate), Some(HY_MT2_30B));
     }
