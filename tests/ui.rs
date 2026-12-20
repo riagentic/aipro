@@ -453,7 +453,7 @@ fn apps_a_pipeline_is_one_held_set_and_its_models_say_who_holds_them() {
     // The set is one row: the preset, how many models it holds, its size; then a row per stage.
     ui.until_contains("css=.main", "voice");
     assert!(shows(&mut ui, "2 models held together"));
-    assert!(shows(&mut ui, "whisper/ggml-large-v3-turbo · speech/kokoro"));
+    assert!(shows(&mut ui, "ggml-large-v3-turbo · whisper.cpp") && shows(&mut ui, "kokoro · speech"), "by label");
     ui.click("tab-models");
     ui.click("models-loaded");
     ui.until_contains("css=.main", "held · app-v");
@@ -577,7 +577,7 @@ fn the_sidebar_and_overview_say_what_runs() {
     assert_eq!(ui2.text("css=.activity [data-t=req-task]"), "video.generate", "the task's id");
     assert!(ui2.present("css=.activity .tag.task-video"), "in its group's colour");
     let tip = ui2.attr("css=.activity [data-t=req-task]", "title").unwrap_or_default();
-    assert!(tip.ends_with("ollama/mid:8b"), "its model on hover: {tip}");
+    assert!(tip.ends_with("mid:8b · Ollama"), "its model on hover, by label: {tip}");
     // Activity: running and queued on top, then what closed; the filter picks a part
     assert_eq!(ui.text("active-n"), "2 active");
     assert!(ui.text("css=.activity").contains("app-b"), "the queued one is in Activity");

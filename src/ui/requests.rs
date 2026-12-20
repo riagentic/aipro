@@ -6,9 +6,11 @@ use aipro_contract::{Req, Status, Task};
 use aipro_pick::taskdef::{group_of, task_id};
 
 use super::cells::broker::{self, Ui};
+use super::cells::pool;
 use super::fmt::{ago, dur, round, span, task_label};
 use super::live::{NOW, by_id, ids, is_live, recent, took};
 use super::parts::{Dot, Empty, Group, Icon, Page, Progress, Seg, StatusPill};
+use aipro_pick::models::label_of;
 
 const FILTERS: &[(&str, &str)] =
     &[("all", "All"), ("live", "Active"), ("closed", "Closed"), ("refused", "Refused"), ("failed", "Failed")];
@@ -75,7 +77,8 @@ pub fn ReqRow(r: Option<Req>, pos: Option<usize>, #[props(default)] compact: boo
     let progress = format!("{}{done_pct}", step.join(" · "));
     // a note (why it failed, was refused…) shows whole, wrapped
     let note_class = if r.status == Status::Done { "small wrap dim" } else { "small wrap warn-t" };
-    let model = if r.model.is_empty() { "—".to_string() } else { r.model.clone() };
+    let models = pool::part(|p| &p.models);
+    let model = if r.model.is_empty() { "—".to_string() } else { models.with(|m| label_of(&r.model, m)) };
     let r2 = r.clone();
     rsx! {
         div { class: if live { "row req is-live" } else { "row req" },

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use aipro_pick::events::place_text;
 use aipro_pick::glow::short_name;
-use aipro_pick::models::{Model, Phase, RuntimeId};
+use aipro_pick::models::{Model, Phase};
 
 use super::fmt::{ago, dur};
 use super::live::{NOW, by_id, holders, ids, in_memory, is_running, last_used};
@@ -182,20 +182,6 @@ fn Line(k: &'static str, v: String, #[props(default = "")] tip: &'static str) ->
     rsx! { div { class: "rail-h small", title: tip, span { class: "dim", "{k}" } span { class: "num ell", "{v}" } } }
 }
 
-/// The engine that runs `m`: its own word for it, else its runtime's name.
-pub fn runtime_of(m: &Model) -> String {
-    m.engine.clone().unwrap_or_else(|| {
-        match m.runtime {
-            RuntimeId::Ollama => "Ollama",
-            RuntimeId::Lmstudio => "LM Studio",
-            RuntimeId::Llamacpp | RuntimeId::Llama => "llama.cpp",
-            RuntimeId::Whisper => "whisper.cpp",
-            r => r.as_str(),
-        }
-        .to_owned()
-    })
-}
-
 /// The card name's tooltip: the file that runs, when not the one its id names, then the id.
 pub fn name_tip(m: &Model) -> String {
     match &m.runs {
@@ -219,7 +205,7 @@ fn ModelCard(m: Option<Model>) -> View {
     rsx! {
         section { class: "rail-card", "data-t": "rail-model",
             div { class: "rail-h",
-                span { class: "mono ell", title: name_tip(&m), {short_name(&m.name)} }
+                span { class: "mono ell", title: name_tip(&m), {short_name(m.runs_name())} }
                 {
                     let (word, tone) = reqs.with(|r| state(&m2, r));
                     rsx! { span { class: "pill {tone}", i {} "{word}" } }
@@ -229,7 +215,7 @@ fn ModelCard(m: Option<Model>) -> View {
                 span { class: "dim", "Runs on" }
                 span { class: "ell", ModeTag { mode: m.mode, ram_b: m.ram_b } " {on}" }
             }
-            Line { k: "Runtime", v: runtime_of(&m), tip: "The engine that runs it" }
+            Line { k: "Runtime", v: m.engine_name(), tip: "The engine that runs it" }
             div { "data-t": "rail-ctx",
                 Line { k: "Context", v: m.ctx.map_or("—".into(), ctx_text), tip: "The most tokens one request may hold" }
             }
@@ -385,15 +371,16 @@ pub fn Rail() -> View {
 mod tests {
     #[test]
     fn a_card_names_the_engine_and_the_file_that_runs() {
-        use super::{Model, RuntimeId, name_tip, runtime_of};
+        use super::{Model, name_tip};
+        use aipro_pick::models::RuntimeId;
         let id = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
         let mut m = Model::new(id, RuntimeId::Llama, true);
-        assert_eq!((runtime_of(&m), name_tip(&m)), ("llama.cpp".into(), format!("llama/{id}")));
+        assert_eq!((m.engine_name(), name_tip(&m)), ("llama.cpp".into(), format!("llama/{id}")));
         m.engine = Some("Basalt".into());
         m.runs = Some("/b/packs/Muse-Glimmer-1.5-30B-NVFP4.basalt".into());
-        assert_eq!(runtime_of(&m), "Basalt");
+        assert_eq!(m.label(), "Muse-Glimmer-1.5-30B-NVFP4 · Basalt");
         assert_eq!(name_tip(&m), format!("Muse-Glimmer-1.5-30B-NVFP4.basalt\nasked for as llama/{id}"));
-        assert_eq!(runtime_of(&Model::new("gemma4:12b", RuntimeId::Ollama, true)), "Ollama");
+        assert_eq!(Model::new("gemma4:12b", RuntimeId::Ollama, true).engine_name(), "Ollama");
     }
 
     #[test]

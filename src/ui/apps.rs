@@ -6,10 +6,12 @@ use aipro_contract::{Lease, Session, Why};
 use aipro_sched::rank::Policy;
 
 use super::cells::broker::{self, Ui};
+use super::cells::pool;
 use super::fmt::{ago, gb, task_label};
 use super::live::{LIVE_MS, NOW, by_id, ids, is_live};
 use super::parts::{Dot, Empty, Group, Page, Tag};
 use crate::broker::AppStat;
+use aipro_pick::models::label_of;
 
 fn why(w: Why) -> &'static str {
     match w {
@@ -49,10 +51,11 @@ struct Block {
 
 #[component]
 fn LeaseRow(l: Lease) -> View {
+    let model = pool::part(|p| &p.models).with(|m| label_of(&l.model, m));
     rsx! {
         div { class: "row sub",
             span { class: "grow", {task_label(Some(l.task))} }
-            span { class: "mono dim ell", "{l.model}" }
+            span { class: "mono dim ell", "{model}" }
             Tag { {why(l.served.why)} }
             Tag { {l.priority.as_str()} }
         }
@@ -63,7 +66,8 @@ fn LeaseRow(l: Lease) -> View {
 /// as one set, and the reason none of it is swapped out mid-conversation.
 #[component]
 fn Pipeline(se: Session) -> View {
-    let models = se.leases.iter().map(|l| l.model.as_str()).collect::<Vec<_>>().join(" · ");
+    let models = pool::part(|p| &p.models)
+        .with(|m| se.leases.iter().map(|l| label_of(&l.model, m)).collect::<Vec<_>>().join(" · "));
     rsx! {
         div { class: "row sub",
             span { class: "grow",

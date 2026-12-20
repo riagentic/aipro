@@ -203,6 +203,41 @@ impl Model {
     }
 }
 
+impl Model {
+    /// The engine that runs it: its own word for it, else its runtime's name.
+    pub fn engine_name(&self) -> String {
+        self.engine.clone().unwrap_or_else(|| {
+            match self.runtime {
+                RuntimeId::Ollama => "Ollama",
+                RuntimeId::Lmstudio => "LM Studio",
+                RuntimeId::Llamacpp | RuntimeId::Llama => "llama.cpp",
+                RuntimeId::Whisper => "whisper.cpp",
+                r => r.as_str(),
+            }
+            .to_owned()
+        })
+    }
+
+    /// The weights that really run, by name: Basalt's pack for a GGUF it stands in for
+    /// ("Muse-Glimmer-1.5-30B-NVFP4"), else the listed name.
+    pub fn runs_name(&self) -> &str {
+        self.runs.as_deref().map_or(&self.name, |r| {
+            let file = r.rsplit('/').next().unwrap_or(r);
+            file.rsplit_once('.').map_or(file, |x| x.0)
+        })
+    }
+
+    /// What it is, as every view names it: "Muse-Glimmer-1.5-30B-NVFP4 · Basalt".
+    pub fn label(&self) -> String {
+        format!("{} · {}", self.runs_name(), self.engine_name())
+    }
+}
+
+/// A model id (a request's, a lease's, an event's) by its [`Model::label`]; the id when unlisted.
+pub fn label_of(id: &str, models: &[Model]) -> String {
+    models.iter().find(|m| m.id == id).map_or_else(|| id.to_owned(), Model::label)
+}
+
 impl Measured for Model {
     fn id(&self) -> &str {
         &self.id

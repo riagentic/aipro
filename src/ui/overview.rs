@@ -8,6 +8,7 @@ use super::fmt::{ago, fixed, gb};
 use super::live::{NOW, apps_live, is_live, is_queued, model_task, refused_since};
 use super::parts::{Dot, Empty, Group, Page, Seg};
 use super::requests::{ReqRow, TaskTag};
+use aipro_pick::models::label_of;
 
 #[component]
 fn Stat(label: &'static str, value: String, hint: Option<String>) -> View {
@@ -117,7 +118,7 @@ fn EvRow(e: Ev) -> View {
             Dot { tone, "{label}" }
             div { class: "req-main",
                 div { class: "req-top",
-                    TaskTag { task, model: e.model.clone() }
+                    TaskTag { task, model: models.with(|m| label_of(&e.model, m)) }
                     span { class: "dim wrap grow", "{e.text}" }
                 }
             }
