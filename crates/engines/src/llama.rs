@@ -22,7 +22,7 @@ use aipro_contract::{Cap, Mode, Output, TaskId};
 use aipro_io::paths::{self, Place, StoreScan, files_in};
 use aipro_io::proc::{GRACE, POLICY, Proc, Spawn, engine_cpus, failure_from_log, free_port};
 use aipro_media::catalog::{Engine as CatalogEngine, Gpus, llama_assets, total_b};
-use aipro_pick::defaults::recommended;
+use aipro_pick::defaults::recommends;
 use aipro_pick::events::EvKind;
 use aipro_pick::models::{FileSize, Gguf, Model, Phase, RuntimeId, SHARD, Store, group_gguf, tasks_of, vram_need};
 use aipro_runners::basalt::{
@@ -79,13 +79,13 @@ fn ctx_for(id: &str, path: &str) -> u64 {
     if let Some(m) = basalt_model(path) {
         return m.ctx;
     }
-    let code = recommended(TaskId::TextCode) == Some(id);
+    let code = recommends(TaskId::TextCode, id);
     if fitq_pack(path).is_some() {
         return if code { CODE_CTX.min(FITQ_MAX_CONTEXT) } else { FITQ_CONTEXT };
     }
     if code {
         CODE_CTX
-    } else if recommended(TaskId::TextReason) == Some(id) || strata_model(path).is_some() {
+    } else if recommends(TaskId::TextReason, id) || strata_model(path).is_some() {
         65_536
     } else {
         16_384
@@ -118,25 +118,15 @@ static BASALT: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("AIPR
     None => BUILDS.join("source-fork-jesdga95_basalt-cuda"),
 });
 
-/// The pack a Basalt model runs for the listed file at `path`: the build's verified pack, or the
-/// file itself when it is a pack.
-fn basalt_pack(m: &BasaltModel, path: &str) -> PathBuf {
-    m.build_pack.map_or_else(|| PathBuf::from(path), |f| BASALT.join("packs").join(f))
-}
-
 /// A pack's quantisation, from its name (`…-NVFP4.basalt` → `NVFP4`).
 fn pack_quant(pack: &Path) -> String {
     let stem = pack.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     stem.rsplit('-').next().unwrap_or("").to_owned()
 }
 
-/// Basalt is here and built, with the build's pack verified when it runs one.
-async fn basalt_built(m: &BasaltModel) -> bool {
-    let ok = async || match m.build_pack {
-        Some(f) => exists(BASALT.join("packs").join(format!("{f}.ok"))).await,
-        None => true,
-    };
-    exists(BASALT.join("bin/basalt")).await && exists(BASALT.join(".venv/bin/python")).await && ok().await
+/// Basalt is here and built.
+async fn basalt_built() -> bool {
+    exists(BASALT.join("bin/basalt")).await && exists(BASALT.join(".venv/bin/python")).await
 }
 
 /// Where Basalt packs are looked for, besides aipro's own store: the Basalt build's packs, and
@@ -152,13 +142,19 @@ fn pack_dirs() -> Vec<(PathBuf, u32)> {
     ]
 }
 
-/// The Basalt packs on disk that are models of their own, once each (by their real path).
+/// The Basalt packs on disk, once each (by their real path); one in the build's own `packs`
+/// folder only once the build verified it (`<pack>.ok`).
 async fn basalt_packs() -> Vec<Gguf> {
     let mut seen = BTreeSet::new();
     let mut out = vec![];
+    let build = BASALT.join("packs");
     for (dir, depth) in pack_dirs() {
+        let verify = dir == build;
         for f in files_in(dir, depth, |n| n.ends_with(".basalt")).await {
             let path = f.path.to_string_lossy().into_owned();
+            if verify && !exists(format!("{path}.ok")).await {
+                continue;
+            }
             let real = tokio::fs::canonicalize(&f.path).await.unwrap_or_else(|_| f.path.clone());
             if !is_basalt_pack(&path) || !seen.insert(real) {
                 continue;
@@ -317,10 +313,7 @@ fn blackwell(caps: &[(String, String)]) -> Vec<String> {
 async fn runner_of(kind: Kind, path: &str, caps: &[(String, String)]) -> Runner {
     let cuda = kind == Kind::Cuda;
     let strata = cuda && strata_model(path).is_some() && strata_built().await;
-    let basalt = match basalt_model(path) {
-        Some(m) if cuda || is_basalt_pack(path) => basalt_built(m).await,
-        _ => false,
-    };
+    let basalt = basalt_model(path).is_some() && basalt_built().await;
     let fitq = fitq_pack(path).is_some() && fitq_bin().await.is_some() && fitq_drafter(path).await.is_some();
     runner(kind, path, caps, strata, basalt, fitq)
 }
@@ -971,8 +964,7 @@ async fn spawn(
             let gpu = *on.first().ok_or("Basalt: no Blackwell card placed")?;
             let reserve = nvidia().find(|x| x.id == format!("nvidia:{gpu}")).map_or(0, |x| reserve_of(x, &reserves));
             let hybrid = room.and_then(|r| r.plan.as_ref()).is_some_and(|p| p.hybrid);
-            let pack = basalt_pack(m, &g.path);
-            let args = basalt_args(m, &pack.to_string_lossy(), gpu, reserve, hybrid, port);
+            let args = basalt_args(m, &g.path, gpu, reserve, hybrid, port);
             let runs = BASALT.join(".venv/bin/python").to_string_lossy().into_owned();
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
             proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await?;
@@ -1214,15 +1206,6 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         m.need_b = Some(need_b);
         m.quant = g.quant.clone();
         m.engine = Some(r.own().unwrap_or("llama.cpp").to_owned());
-        // Basalt runs its pack, not the listed file: show what runs
-        if let Runner::Basalt(b) = r {
-            let pack = basalt_pack(b, &g.path);
-            m.quant = format!("{} · Basalt", pack_quant(&pack));
-            if b.build_pack.is_some() {
-                m.size_b = tokio::fs::metadata(&pack).await.map_or(m.size_b, |x| x.len());
-                m.runs = Some(pack.to_string_lossy().into_owned());
-            }
-        }
         m.store = Some(Store::Linked);
         if let Some(p) = lock(&STORES).get(&g.path) {
             m.store = Some(match p.store {
@@ -1366,7 +1349,7 @@ impl Engine for Llama {
 mod tests {
     use super::*;
 
-    const INKLING: &str = "/m/lmstudio/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q4_K_M.gguf";
+    const INKLING: &str = "/b/packs/Inkling-2-Mini-NVFP4-MX8.basalt";
     const FLASH: &str = "/m/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf";
     const QWEN4: &str = "/opt/models/qwen4-35b-a3b/Qwen4-35B-A3B-NVFP4.basalt";
 
@@ -1393,7 +1376,7 @@ mod tests {
             assert_eq!(runner(Kind::Cuda, INKLING, &caps(c), true, true, false), Runner::Llama, "{c:?}");
         }
         assert_eq!(runner(Kind::Cuda, INKLING, &bw, false, false, false), Runner::Llama, "not built");
-        assert_eq!(runner(Kind::Vulkan, INKLING, &bw, true, true, false), Runner::Llama, "not CUDA");
+        assert_eq!(runner(Kind::Vulkan, INKLING, &bw, true, true, false), Runner::Basalt(ink), "a pack: any build");
         let tune = "/m/Inkling-2-Mini-Heretic-Q4_K_M.gguf";
         assert_eq!(runner(Kind::Cuda, tune, &bw, true, true, false), Runner::Llama, "a fine-tune is other weights");
     }
@@ -1415,7 +1398,7 @@ mod tests {
     #[test]
     fn contexts() {
         assert_eq!(ctx_for("llama/Qwen3.8-27B-UD-Q4_K_XL", "/m/x.gguf"), 16_384, "no longer the coding default");
-        assert_eq!(ctx_for(recommended(TaskId::TextCode).unwrap(), "/m/x.gguf"), 524_288, "a GGUF: its window clamps");
+        assert_eq!(ctx_for(aipro_pick::defaults::MUSE_GLIMMER_GGUF, "/m/x.gguf"), 524_288, "a GGUF: its window clamps");
         assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384);
         assert_eq!(ctx_for("llama/x", FLASH), 65_536);
         assert_eq!(ctx_for("llama/x", INKLING), 65_536);
@@ -1431,10 +1414,6 @@ mod tests {
         }
         assert_eq!(runner(Kind::Cuda, QWEN4, &bw, false, false, false), Runner::Llama, "not built: not listed");
         assert_eq!(runner(Kind::Cuda, QWEN4, &caps(&[("0", "8.9")]), false, true, false), Runner::Llama);
-        assert_eq!(basalt_pack(q, QWEN4), PathBuf::from(QWEN4), "the file is the pack");
-        assert!(
-            basalt_pack(basalt_model(INKLING).unwrap(), INKLING).ends_with("packs/Inkling-2-Mini-NVFP4-MX8.basalt")
-        );
     }
 
     #[test]
@@ -1448,7 +1427,7 @@ mod tests {
         assert_eq!(runner(Kind::Cuda, pack, &caps(&[("0", "8.9")]), true, true, true), Runner::Llama, "no Blackwell");
         assert!(is_pack(pack) && !is_pack("/m/x.gguf"));
         assert_eq!((Runner::Fitq.own(), ctx_for("llama/x", pack)), (Some("TensorFold"), 32_768));
-        let code = recommended(TaskId::TextCode).unwrap();
+        let code = aipro_pick::defaults::recommended(TaskId::TextCode).unwrap();
         assert_eq!(ctx_for(code, pack), 262_144, "the coding model: the engine's most");
     }
 

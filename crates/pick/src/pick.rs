@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use aipro_contract::{Cap, DeclineKind, Declined, Need, Quality, Served, Task, TaskId, Why, declined};
 use regex::Regex;
 
-use crate::defaults::{recommended, tiered};
+use crate::defaults::{fallback, recommended, tiered};
 use crate::models::{Model, speaks, vram_need};
 use crate::taskdef::{def_of, serves, task_id, task_str};
 
@@ -129,10 +129,10 @@ pub fn tier_of(m: &Model, t: Task) -> Quality {
         return q;
     }
     // A model the profiles name is that quality for this task, whatever its size says (Hy-MT2 is
-    // "low" for coding; Flash-Next is "best").
+    // "low" for coding; Flash-Next is "best"), and so is its stand-in.
     let id = task_id(t);
-    if let Some(&q) =
-        [Quality::Best, Quality::Normal, Quality::Low].iter().find(|&&q| tiered(id, q) == Some(m.id.as_str()))
+    let named = |tid: &str| tid == m.id || fallback(tid) == Some(m.id.as_str());
+    if let Some(&q) = [Quality::Best, Quality::Normal, Quality::Low].iter().find(|&&q| tiered(id, q).is_some_and(named))
     {
         return q;
     }
@@ -300,8 +300,14 @@ fn choose<'a>(need: &Need, ctx: &Ctx<'a>, fit_b: u64) -> Pick<'a> {
     // default, not the user's choice — the profile for the asked quality is the more specific default
     // then (the pool drops a choice equal to RECOMMENDED, so a user's value is never that one).
     let own = pref.is_some_and(|p| Some(p) != recommended(id));
-    let top = if own { None } else { tiered(id, want) }
-        .and_then(|tid| cands.iter().copied().find(|m| m.id == tid && vram_need(m) <= fit_b as f64));
+    // a default not here gives way to its stand-in (Basalt's pack → the GGUF on llama.cpp)
+    let here = |tid: &str| cands.iter().copied().find(|m| m.id == tid && vram_need(m) <= fit_b as f64);
+    let or_stand_in = |tid: &'static str| here(tid).or_else(|| fallback(tid).and_then(here));
+    let pref = pref.map(|p| match fallback(p) {
+        Some(f) if !own && !cands.iter().any(|m| m.id == p) => f,
+        _ => p,
+    });
+    let top = if own { None } else { tiered(id, want) }.and_then(or_stand_in);
     let Some(model) = top.or_else(|| by_quality(&cands, want, fit_b, task, pref)) else {
         return Err(unsupported(format!("every \"{t}\" model is too big for this machine")));
     };

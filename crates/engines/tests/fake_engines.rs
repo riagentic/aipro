@@ -237,6 +237,7 @@ fn fake_engines() {
     script(&root.join("basalt/bin/basalt"), &run_fake);
     script(&root.join("basalt/.venv/bin/python"), "");
     std::fs::create_dir_all(root.join("basalt/packs")).unwrap();
+    std::fs::write(root.join("basalt/packs/Inkling-2-Mini-NVFP4-MX8.basalt"), vec![0u8; 1024]).unwrap();
     std::fs::write(root.join("basalt/packs/Inkling-2-Mini-NVFP4-MX8.basalt.ok"), "").unwrap();
     std::fs::create_dir_all(root.join("user")).unwrap();
     let path = format!("{}:{}", root.join("bin").display(), std::env::var("PATH").unwrap_or_default());
@@ -461,24 +462,29 @@ async fn makes_room(m: &Machine, pool: &FakePool) {
 async fn runners(m: &Machine, pool: &FakePool) {
     let inkling = m.models().join("lmstudio/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q4_K_M.gguf");
     gguf(&inkling, 256 * MIB);
-    let ask_inkling = async || {
+    let pack = m.root.join("basalt/packs/Inkling-2-Mini-NVFP4-MX8.basalt");
+    let ask = async |name: &str, file: &Path| {
         let seen = Arc::new(Seen::default());
-        let mut c = ctx(m, "Inkling-2-Mini-Q4_K_M", &[], &seen);
-        c.model.size_b = std::fs::metadata(&inkling).unwrap().len();
+        let mut c = ctx(m, name, &[], &seen);
+        c.model.size_b = std::fs::metadata(file).unwrap().len();
         LLAMA.run(c).await
     };
-    // no Blackwell card: llama.cpp, even with Basalt built
-    assert!(ask_inkling().await.is_ok());
+    let listed = async |name: &str| LLAMA.info().await.unwrap().1.into_iter().find(|x| x.name == name);
+    // no Blackwell card: the pack is not listed; the GGUF is a model of its own, on llama.cpp
+    assert!(listed("Inkling-2-Mini-NVFP4-MX8").await.is_none());
+    assert!(ask("Inkling-2-Mini-Q4_K_M", &inkling).await.is_ok());
     let call = m.calls().pop().unwrap();
-    assert_eq!((call["model"].as_str(), arg(&call, "-c")), (Some("Inkling-2-Mini-Q4_K_M.gguf"), "65536"));
+    assert_eq!((call["model"].as_str(), arg(&call, "-c")), (Some("Inkling-2-Mini-Q4_K_M.gguf"), "16384"));
     LLAMA.stop().await;
-    // a Blackwell card beside it: Basalt, on that card only — though card 0 has as much room
+    // a Blackwell card beside it: the pack, by its own name, on Basalt, on that card only — though
+    // card 0 has as much room; the GGUF stays llama.cpp's
     *pool.gpus.lock().unwrap() = vec![gpu(0), gpu(1)];
     *pool.caps.lock().unwrap() = vec![("0".into(), "8.9".into()), ("1".into(), "12.0".into())];
-    let need = LLAMA.info().await.unwrap().1.into_iter().find(|x| x.name == "Inkling-2-Mini-Q4_K_M").unwrap().need_b;
-    let ink = aipro_runners::basalt::basalt_model("Inkling-2-Mini-Q4_K_M.gguf").unwrap();
-    assert_eq!(need, Some(aipro_runners::basalt::basalt_need_b(ink)));
-    assert!(ask_inkling().await.is_ok());
+    let p = listed("Inkling-2-Mini-NVFP4-MX8").await.unwrap();
+    let ink = aipro_runners::basalt::basalt_model("Inkling-2-Mini-NVFP4-MX8.basalt").unwrap();
+    assert_eq!((p.need_b, p.engine.as_deref()), (Some(aipro_runners::basalt::basalt_need_b(ink)), Some("Basalt")));
+    assert_eq!(listed("Inkling-2-Mini-Q4_K_M").await.unwrap().engine.as_deref(), Some("llama.cpp"));
+    assert!(ask("Inkling-2-Mini-NVFP4-MX8", &pack).await.is_ok());
     let call = m.calls().pop().unwrap();
     assert_eq!(
         (call["model"].as_str(), call["args"][0].as_str(), arg(&call, "--gpu")),

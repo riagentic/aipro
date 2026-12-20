@@ -153,10 +153,6 @@ pub struct Model {
     /// Strata, Basalt, TensorFold).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
-    /// The weights file its engine runs, when not the listed one (Basalt runs its pack for an
-    /// official GGUF).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runs: Option<String>,
 }
 
 impl Model {
@@ -198,7 +194,6 @@ impl Model {
             spec: None,
             by_name: None,
             engine: None,
-            runs: None,
         }
     }
 }
@@ -218,18 +213,9 @@ impl Model {
         })
     }
 
-    /// The weights that really run, by name: Basalt's pack for a GGUF it stands in for
-    /// ("Muse-Glimmer-1.5-30B-NVFP4"), else the listed name.
-    pub fn runs_name(&self) -> &str {
-        self.runs.as_deref().map_or(&self.name, |r| {
-            let file = r.rsplit('/').next().unwrap_or(r);
-            file.rsplit_once('.').map_or(file, |x| x.0)
-        })
-    }
-
     /// What it is, as every view names it: "Muse-Glimmer-1.5-30B-NVFP4 · Basalt".
     pub fn label(&self) -> String {
-        format!("{} · {}", self.runs_name(), self.engine_name())
+        format!("{} · {}", self.name, self.engine_name())
     }
 }
 

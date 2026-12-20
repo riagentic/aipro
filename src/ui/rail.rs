@@ -182,14 +182,6 @@ fn Line(k: &'static str, v: String, #[props(default = "")] tip: &'static str) ->
     rsx! { div { class: "rail-h small", title: tip, span { class: "dim", "{k}" } span { class: "num ell", "{v}" } } }
 }
 
-/// The card name's tooltip: the file that runs, when not the one its id names, then the id.
-pub fn name_tip(m: &Model) -> String {
-    match &m.runs {
-        Some(r) => format!("{}\nasked for as {}", r.rsplit('/').next().unwrap_or(r), m.id),
-        None => m.id.clone(),
-    }
-}
-
 /// One model in memory, its own card: state, then a metric a line.
 #[component]
 fn ModelCard(m: Option<Model>) -> View {
@@ -205,7 +197,7 @@ fn ModelCard(m: Option<Model>) -> View {
     rsx! {
         section { class: "rail-card", "data-t": "rail-model",
             div { class: "rail-h",
-                span { class: "mono ell", title: name_tip(&m), {short_name(m.runs_name())} }
+                span { class: "mono ell", title: "{m.id}", {short_name(&m.name)} }
                 {
                     let (word, tone) = reqs.with(|r| state(&m2, r));
                     rsx! { span { class: "pill {tone}", i {} "{word}" } }
@@ -369,20 +361,6 @@ pub fn Rail() -> View {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_card_names_the_engine_and_the_file_that_runs() {
-        use super::{Model, name_tip};
-        use aipro_pick::models::RuntimeId;
-        let id = "Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
-        let mut m = Model::new(id, RuntimeId::Llama, true);
-        assert_eq!((m.engine_name(), name_tip(&m)), ("llama.cpp".into(), format!("llama/{id}")));
-        m.engine = Some("Basalt".into());
-        m.runs = Some("/b/packs/Muse-Glimmer-1.5-30B-NVFP4.basalt".into());
-        assert_eq!(m.label(), "Muse-Glimmer-1.5-30B-NVFP4 · Basalt");
-        assert_eq!(name_tip(&m), format!("Muse-Glimmer-1.5-30B-NVFP4.basalt\nasked for as llama/{id}"));
-        assert_eq!(Model::new("gemma4:12b", RuntimeId::Ollama, true).engine_name(), "Ollama");
-    }
-
     #[test]
     fn context_reads_as_people_say_it() {
         assert_eq!(ctx_text(262_144), "256K");

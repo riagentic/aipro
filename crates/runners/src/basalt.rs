@@ -32,12 +32,9 @@ const MIB: u64 = 1 << 20;
 #[derive(Debug, PartialEq)]
 pub struct BasaltModel {
     pub title: &'static str,
-    /// The file names that stand for it: its own packs, or official GGUFs.
+    /// Its packs' file names. A pack is listed, and named, by itself: never
+    /// behind a GGUF's id, so a model's id always says what runs.
     files: &'static str,
-    /// The pack it runs: `Some(file)` in the Basalt build's `packs` folder
-    /// (verified there: `<file>.ok`) for a model listed by its GGUF; `None`:
-    /// the listed file is the pack.
-    pub build_pack: Option<&'static str>,
     /// Cache format: fp16 is exact; int8 halves it (an fp16 scale per 64).
     pub kv: &'static str,
     /// Cache bytes per context token at `kv`.
@@ -66,10 +63,8 @@ const SCRATCH_MIB: u64 = 700;
 pub static MODELS: [BasaltModel; 3] = [
     BasaltModel {
         title: "Inkling 2 Mini",
-        // A fine-tune (`-Uncensored-`, `-Heretic-`) is other weights:
-        // running the original in its place would be a silent swap.
-        files: r"(?i-u)^Inkling-2-Mini-(?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|MXFP\d\w*|NVFP4\w*)(?:-\d{5}-of-\d{5})?\.gguf$",
-        build_pack: Some("Inkling-2-Mini-NVFP4-MX8.basalt"),
+        // Its NVFP4 packs only: a GGUF of it (or a fine-tune) runs on llama.cpp.
+        files: r"(?i-u)^Inkling-2-Mini-NVFP4[\w-]*\.basalt$",
         kv: "fp16", // exact; never the lossy route/expert-dropping flags
         kv_tok_b: 36_864,
         ctx: 65_536,
@@ -86,7 +81,6 @@ pub static MODELS: [BasaltModel; 3] = [
         title: "Qwen4-35B-A3B",
         // Only Basalt's own packs of it: no GGUF of Qwen4 runs on Basalt.
         files: r"(?i-u)^Qwen4-35B-A3B-[\w.-]*\.basalt$",
-        build_pack: None,
         // int8: twice the context of fp16 in the same VRAM; no fp8 for it.
         kv: "int8",
         kv_tok_b: 12_357, // `kv slot`: 3,239,177,728 B at 262,144
@@ -110,21 +104,19 @@ pub static MODELS: [BasaltModel; 3] = [
     },
     BasaltModel {
         title: "Muse Glimmer 1.5 30B",
-        // Official quantizations and Basalt's pack stand for it: any of them
-        // runs Meta's NVFP4 release, bit for bit (`jesdga/Muse-Glimmer-1.5-
-        // Basalt`). The pack is not listed by itself; the GGUF is the
-        // fallback where Basalt does not run (llama.cpp + its DFlash 2 GGUF).
-        files: r"(?i-u)^Muse-Glimmer-1\.5-30B-(?:UD-)?(?:I?Q\d\w*|BF16|F16|F32|NVFP4)(?:-\d{5}-of-\d{5})?\.(?:gguf|basalt)$",
-        build_pack: Some("Muse-Glimmer-1.5-30B-NVFP4.basalt"),
+        // Meta's NVFP4 release, bit for bit (`jesdga/Muse-Glimmer-1.5-
+        // Basalt`), listed as itself; the Q4 GGUF is a model of its own, on
+        // llama.cpp with its DFlash 2 GGUF (the fallback where Basalt can't run).
+        files: r"(?i-u)^Muse-Glimmer-1\.5-30B-NVFP4\.basalt$",
         // int8: Basalt's measured default (top-1 93.09% against BF16); the
         // 13 global layers grow with the context, the 39 window rings do not.
         kv: "int8",
         // Basalt's own refusals at 4 slots: 2,887 MiB at 131,072, 5,539 at
         // 524,288 — 7,072 B a token over a 2,003 MiB floor.
         kv_tok_b: 7_072,
-        // What llama.cpp ran before, at 4 requests at once; 512K at 4 slots
-        // would leave ~0.4 GiB of a 24 GB card.
-        ctx: 262_144,
+        // 512K at 4 requests at once (the user's pick): 23,433 MiB, ~0.5 GiB
+        // short of the headless card's ~23,970 free, so it has that card alone.
+        ctx: 524_288,
         // Dense: weights, drafter and graphs (17,194 MiB: a 24,467 MiB card
         // with 3,728 used offered 2,845 past them and the 700 reserve) and
         // the 4 slots' windows (the 2,003 MiB floor).
@@ -146,9 +138,9 @@ pub fn basalt_model(path: &str) -> Option<&'static BasaltModel> {
     MODELS.iter().zip(FILES.iter()).find(|(_, re)| re.is_match(name)).map(|(m, _)| m)
 }
 
-/// A Basalt pack of a model in [`MODELS`] that is listed by itself.
+/// A Basalt pack of a model in [`MODELS`].
 pub fn is_basalt_pack(path: &str) -> bool {
-    path.ends_with(".basalt") && basalt_model(path).is_some_and(|m| m.build_pack.is_none())
+    basalt_model(path).is_some()
 }
 
 /// The compute capability Basalt's kernels are built for (sm_120: RTX 50,
@@ -213,7 +205,7 @@ mod tests {
     use super::*;
 
     const GB: u64 = 1 << 30;
-    const INKLING: &str = "/m/lmstudio/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q4_K_M.gguf";
+    const INKLING: &str = "/b/packs/Inkling-2-Mini-NVFP4-MX8.basalt";
     const PACK: &str = "/opt/models/qwen4-35b-a3b/Qwen4-35B-A3B-NVFP4.basalt";
 
     fn at<'a>(a: &'a [String], f: &str) -> &'a str {
@@ -222,12 +214,11 @@ mod tests {
 
     // llama-plan.test.ts
     #[test]
-    fn official_inkling_2_mini_files_only_one_card_exact_cache() {
+    fn inkling_2_mini_packs_only_one_card_exact_cache() {
         let lm = "/m/lmstudio/Inkling-2-Mini-GGUF";
-        assert!(basalt_model(&format!("{lm}/Inkling-2-Mini-Q4_K_M.gguf")).is_some());
-        assert!(basalt_model(&format!("{lm}/Inkling-2-Mini-UD-Q8_K_XL.gguf")).is_some());
-        // a fine-tune is other weights: never swapped for the original
-        assert!(basalt_model(&format!("{lm}/Inkling-2-Mini-Heretic-Q4_K_M.gguf")).is_none());
+        // a GGUF is a model of its own, on llama.cpp: never a stand-in for the pack
+        assert!(basalt_model(&format!("{lm}/Inkling-2-Mini-Q4_K_M.gguf")).is_none());
+        assert!(basalt_model(&format!("{lm}/Inkling-2-Mini-NVFP4.gguf")).is_none());
         assert!(basalt_model("/m/Qwen3.8-27B-UD-Q4_K_XL.gguf").is_none());
         let m = basalt_model(INKLING).unwrap();
         assert_eq!(basalt_need_b(m), 20 << 30); // as before the table
@@ -242,20 +233,14 @@ mod tests {
 
     #[test]
     fn shards_case_and_formats() {
-        for f in [
-            "Inkling-2-Mini-Q4_K_M-00001-of-00002.gguf",
-            "inkling-2-mini-bf16.gguf",
-            "Inkling-2-Mini-NVFP4.gguf",
-            "Inkling-2-Mini-MXFP4_MOE.gguf",
-            "Inkling-2-Mini-IQ2_XXS.gguf",
-        ] {
+        for f in ["Inkling-2-Mini-NVFP4-MX8.basalt", "inkling-2-mini-nvfp4.basalt"] {
             assert!(basalt_model(f).is_some(), "{f}");
         }
         for f in [
-            "Inkling-2-Mini-Q4_K_M-1-of-2.gguf",
-            "Inkling-2-Mini-Q4_K_M.gguf.part",
-            "Inkling-2-Mini-Uncensored-Q4_K_M.gguf",
-            "Inkling-2-Max-Q4_K_M.gguf",
+            "Inkling-2-Mini-Q4_K_M-00001-of-00002.gguf",
+            "Inkling-2-Mini-NVFP4-MX8.basalt.part",
+            "Inkling-2-Mini-Uncensored-NVFP4.basalt",
+            "Inkling-2-Max-NVFP4.basalt",
         ] {
             assert!(basalt_model(f).is_none(), "{f}");
         }
@@ -270,7 +255,7 @@ mod tests {
         let m = basalt_model(PACK).unwrap();
         assert_eq!(m.title, "Qwen4-35B-A3B");
         assert!(is_basalt_pack(PACK));
-        assert!(!is_basalt_pack(INKLING)); // listed by its GGUF, runs the build's pack
+        assert!(is_basalt_pack(INKLING)); // every Basalt model is listed by its pack
         assert!(basalt_model("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").is_none()); // no GGUF runs
         assert!(basalt_model("/m/Qwen4-35B-A3B-NVFP4.basalt.part").is_none());
     }
@@ -317,25 +302,25 @@ mod tests {
     }
 
     #[test]
-    fn muse_glimmer_official_files_run_basalts_pack_on_one_card() {
-        let m = basalt_model("/m/Muse-Glimmer-1.5-30B/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf").unwrap();
+    fn muse_glimmer_nvfp4_pack_is_its_own_model_on_one_card() {
+        let m = basalt_model("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt").unwrap();
         assert_eq!(m.title, "Muse Glimmer 1.5 30B");
-        assert_eq!(basalt_model("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt"), Some(m));
-        assert!(!is_basalt_pack("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt"), "the GGUF is the entry");
+        assert!(is_basalt_pack("/opt/models/x/Muse-Glimmer-1.5-30B-NVFP4.basalt"), "listed as itself");
         for f in [
+            "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf", // the GGUF: llama.cpp's, never a stand-in
             "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
             "Muse-Glimmer-1.5-30B-Heretic-Q4_K_M.gguf",
             "Muse-Glimmer-30B-Q4_K_M.gguf",
         ] {
             assert!(basalt_model(f).is_none(), "{f}");
         }
-        // 19,197 + 262,144 × 7,072 B + 700 MiB: 21,665 MiB, on the headless card's ~24,000 free
-        assert_eq!(basalt_need_b(m), 21_665 * MIB);
+        // 19,197 + 524,288 × 7,072 B + 700 MiB: 23,433 MiB, on the headless card's ~23,970 free
+        assert_eq!(basalt_need_b(m), 23_433 * MIB);
         assert_eq!(basalt_plan(m, &[20 * GB], 100 * GB), None, "no GPU + RAM for a dense model");
         let p = basalt_plan(m, &[23 * GB, 20 * GB], 100 * GB).unwrap();
         assert_eq!((p.vram_b, p.hybrid), (vec![basalt_need_b(m), 0], false));
         let a = basalt_args(m, "/b/packs/p.basalt", "1", 0, false, 9);
-        assert_eq!([at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running")], ["int8", "262144", "4"]);
+        assert_eq!([at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running")], ["int8", "524288", "4"]);
     }
 
     #[test]

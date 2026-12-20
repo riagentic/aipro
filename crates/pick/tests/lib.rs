@@ -145,6 +145,13 @@ fn pick_the_quality_profiles_for_coding_and_reasoning() {
     assert_eq!(got(&pick(&task(TaskId::TextReason), &c)), "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL (pinned)");
     assert_eq!(got(&pick(&task(TaskId::TextChat), &c)), "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL (pinned)");
     assert_eq!(got(&pick(&at(task(TaskId::TextReason), Best), &c)), "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL (quality)");
+    // above: Basalt's pack not here, its GGUF stands in; listed (Basalt runs), the pack is the default
+    let mut with_pack = ms.to_vec();
+    with_pack.push(llama("Muse-Glimmer-1.5-30B-NVFP4", 19.0));
+    let c = Ctx { preferred: defaults(&BTreeMap::new()), ..ctx(&with_pack) };
+    for t in [TaskId::TextCode, TaskId::TextReason, TaskId::TextChat] {
+        assert_eq!(got(&pick(&task(t), &c)), "llama/Muse-Glimmer-1.5-30B-NVFP4 (pinned)", "{t:?}");
+    }
     // the user's own choice replaces every profile
     let mine = Ctx {
         preferred: defaults(&BTreeMap::from([(TaskId::TextCode, "llama/Qwen3.8-27B-UD-Q8_K_XL".into())])),
@@ -497,4 +504,15 @@ fn machines_hybrid_or_ram_alerts_only_for_a_model_that_fits_the_empty_gpus() {
     assert!(!mode_alert(Some(Mode::Ram), Some(false))); // no GPU: RAM is normal
     assert!(!mode_alert(Some(Mode::Vram), Some(true)));
     assert!(mode_alert(Some(Mode::Hybrid), None)); // unknown: look
+}
+
+#[test]
+fn a_model_is_named_by_its_file_and_engine_everywhere() {
+    use aipro_pick::models::{RuntimeId, label_of};
+    let mut m = Model::new("Muse-Glimmer-1.5-30B-NVFP4", RuntimeId::Llama, true);
+    assert_eq!(m.label(), "Muse-Glimmer-1.5-30B-NVFP4 · llama.cpp");
+    m.engine = Some("Basalt".into());
+    assert_eq!(label_of("llama/Muse-Glimmer-1.5-30B-NVFP4", &[m.clone()]), "Muse-Glimmer-1.5-30B-NVFP4 · Basalt");
+    assert_eq!(label_of("llama/gone", &[m]), "llama/gone");
+    assert_eq!(Model::new("gemma4:12b", RuntimeId::Ollama, true).engine_name(), "Ollama");
 }

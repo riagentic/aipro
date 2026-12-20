@@ -14,13 +14,29 @@ const HY_MT2_30B: &str = "llama/Hy-MT2-30B-A3B-Q4_K_M";
 /// engine (aipro_runners::strata) to run at speed.
 const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 
-/// Muse Glimmer 1.5 (Meta, dense 30B, 1M context, always reasons). On a Blackwell card with Basalt
-/// built it runs Meta's NVFP4 release from Basalt's pack (aipro_runners::basalt: ~40% faster prose
-/// and chat, 2-3x faster prompts); elsewhere this file, Unsloth's UD-Q4_K_XL from Meta's INT4
-/// quantization-aware checkpoint, on llama.cpp with its DFlash 2 drafter beside it. Ahead of Qwen4-35B-A3B on Meta's table (AA index 34 vs 25,
-/// Terminal-Bench 34.9 vs 21.2, DeepSWE 74.1 vs 63.0) in a third of the output tokens. The text and
-/// code default: switch it here, in one place.
-pub const MUSE_GLIMMER: &str = "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
+/// Muse Glimmer 1.5 (Meta, dense 30B, 1M context, always reasons): Meta's NVFP4 release on Basalt
+/// (aipro_runners::basalt: ~40% faster prose and chat than the GGUF, 2-3x faster prompts), listed
+/// only where Basalt runs (a Blackwell card, Basalt built). Ahead of Qwen4-35B-A3B on Meta's table
+/// (AA index 34 vs 25, Terminal-Bench 34.9 vs 21.2, DeepSWE 74.1 vs 63.0) in a third of the output
+/// tokens. The text and code default: switch it here, in one place.
+pub const MUSE_GLIMMER: &str = "llama/Muse-Glimmer-1.5-30B-NVFP4";
+
+/// Where Basalt can't run: Unsloth's UD-Q4_K_XL from Meta's INT4 quantization-aware checkpoint,
+/// on llama.cpp with its DFlash 2 drafter beside it.
+pub const MUSE_GLIMMER_GGUF: &str = "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
+
+/// A default's stand-in where the default is not on this machine: (default, stand-in).
+pub const FALLBACK: &[(&str, &str)] = &[(MUSE_GLIMMER, MUSE_GLIMMER_GGUF)];
+
+/// `id`'s stand-in, if it has one.
+pub fn fallback(id: &str) -> Option<&'static str> {
+    FALLBACK.iter().find(|f| f.0 == id).map(|f| f.1)
+}
+
+/// `id` is the task's recommended model or that one's stand-in.
+pub fn recommends(t: TaskId, id: &str) -> bool {
+    recommended(t).is_some_and(|r| r == id || fallback(r) == Some(id))
+}
 
 /// Left out: picked by quality and language (speech.say — a voice per language; audio.music — one
 /// engine).
@@ -101,5 +117,6 @@ mod tests {
             assert_eq!(tiered(t, Quality::Normal).unwrap_or(MUSE_GLIMMER), MUSE_GLIMMER, "{t:?}");
         }
         assert_eq!(recommended(TaskId::TextTranslate), Some(HY_MT2_30B));
+        assert!(recommends(TaskId::TextCode, MUSE_GLIMMER_GGUF) && !recommends(TaskId::TextChat, HY_MT2_30B));
     }
 }
