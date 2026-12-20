@@ -124,6 +124,12 @@ fn basalt_pack(m: &BasaltModel, path: &str) -> PathBuf {
     m.build_pack.map_or_else(|| PathBuf::from(path), |f| BASALT.join("packs").join(f))
 }
 
+/// A pack's quantisation, from its name (`…-NVFP4.basalt` → `NVFP4`).
+fn pack_quant(pack: &Path) -> String {
+    let stem = pack.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    stem.rsplit('-').next().unwrap_or("").to_owned()
+}
+
 /// Basalt is here and built, with the build's pack verified when it runs one.
 async fn basalt_built(m: &BasaltModel) -> bool {
     let ok = async || match m.build_pack {
@@ -158,7 +164,7 @@ async fn basalt_packs() -> Vec<Gguf> {
                 continue;
             }
             let name = f.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let quant = name.rsplit('-').next().unwrap_or("").to_string();
+            let quant = pack_quant(&f.path);
             out.push(Gguf { name, path, size_b: f.size_b, mmproj: None, draft: None, quant, sees: true });
         }
     }
@@ -790,8 +796,7 @@ async fn try_start(
     let port = free_port(0);
     let t0 = Instant::now(); // its load began
     static NOISE: LazyLock<Regex> = LazyLock::new(|| Regex::new("GET /health").unwrap());
-    static NOT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_.-]").unwrap());
-    let proc = Proc::new(format!("llama-{}", NOT_WORD.replace_all(id, "_")), paths::run(), Some(NOISE.clone()));
+    let proc = Proc::new(aipro_runners::hw::engine_proc(id), paths::run(), Some(NOISE.clone()));
     // A cancelled load's turn ends when its process is gone (see `Turn::holds`).
     let turn = turn.map(|t| t.holds(proc.clone()));
     let srv = Arc::new(Srv {
@@ -1208,6 +1213,14 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         m.ctx = m.ctx.or(Some(would)); // loaded: what it was started with
         m.need_b = Some(need_b);
         m.quant = g.quant.clone();
+        // Basalt runs its pack, not the listed file: show what runs
+        if let Runner::Basalt(b) = r {
+            let pack = basalt_pack(b, &g.path);
+            m.quant = format!("{} · Basalt", pack_quant(&pack));
+            if b.build_pack.is_some() {
+                m.size_b = tokio::fs::metadata(&pack).await.map_or(m.size_b, |x| x.len());
+            }
+        }
         m.store = Some(Store::Linked);
         if let Some(p) = lock(&STORES).get(&g.path) {
             m.store = Some(match p.store {

@@ -194,6 +194,9 @@ impl Model {
 }
 
 impl Measured for Model {
+    fn id(&self) -> &str {
+        &self.id
+    }
     fn name(&self) -> &str {
         &self.name
     }

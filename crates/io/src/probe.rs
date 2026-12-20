@@ -1,7 +1,7 @@
 //! Hardware probe, runtime scan, model calls. Every request and tool run is
 //! time-bounded; one dead runtime never hides the others.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::error::Error as _;
 use std::future::Future;
 use std::path::Path;
@@ -53,14 +53,29 @@ fn read(p: impl AsRef<Path>) -> String {
     std::fs::read_to_string(p).unwrap_or_default()
 }
 
-/// Pids of the engines aipro started (its pid files in `run`).
-fn own_pids(run: &Path) -> HashSet<u32> {
-    let Ok(rd) = std::fs::read_dir(run) else { return HashSet::new() };
+/// Pids of the engines aipro started (its pid files in `run`) → each engine's name.
+fn own_pids(run: &Path) -> HashMap<u32, String> {
+    let Ok(rd) = std::fs::read_dir(run) else { return HashMap::new() };
     rd.flatten()
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".pid"))
-        .map(|e| parse_pid_file(&read(e.path())).0)
-        .filter(|&p| p != 0)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().strip_suffix(".pid")?.to_owned();
+            Some((parse_pid_file(&read(e.path())).0, name))
+        })
+        .filter(|(p, _)| *p != 0)
         .collect()
+}
+
+/// A process's parent, from `/proc/<pid>/stat` (the field after the `)` that ends its name); 0
+/// when gone.
+fn parent(pid: u32) -> u32 {
+    let stat = read(format!("/proc/{pid}/stat"));
+    stat.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0)
+}
+
+/// The aipro engine `pid` is, or descends from (an engine's server may start the process that
+/// holds the GPU: Basalt's Python server starts `bin/basalt`).
+fn owner(pid: u32, own: &HashMap<u32, String>, parent: impl Fn(u32) -> u32) -> Option<&String> {
+    std::iter::successors(Some(pid), |&p| Some(parent(p)).filter(|&q| q > 1)).take(8).find_map(|p| own.get(&p))
 }
 
 /// A probe: the hardware, and each NVIDIA GPU's `(nvidia-smi index,
@@ -144,7 +159,8 @@ async fn nvidia(run: &Path, ollama_blobs: &HashMap<String, String>) -> (Vec<Gpu>
             let cmd = cmdline(pid).trim().to_string();
             let model =
                 BLOB.captures(&cmd).filter(|_| OLLAMA.is_match(&cmd)).and_then(|c| ollama_blobs.get(&c[1]).cloned());
-            (uuid, GpuProc { pid, used_b, own: own.contains(&pid), cmd, model })
+            let engine = owner(pid, &own, parent).cloned();
+            (uuid, GpuProc { pid, used_b, own: engine.is_some(), cmd, model, engine })
         })
         .collect();
     parse_gpus(&csv, &procs)
@@ -335,7 +351,7 @@ mod tests {
     fn parses_nvidia_smi() {
         let apps = parse_apps("GPU-aaa, 4242, 900\nGPU-bbb, 77, [N/A]\n\n");
         assert_eq!(apps, [("GPU-aaa".into(), 4242, 900 * MIB), ("GPU-bbb".into(), 77, 0)]);
-        let p = |pid| GpuProc { pid, used_b: 1, cmd: "x".into(), own: false, model: None };
+        let p = |pid| GpuProc { pid, used_b: 1, cmd: "x".into(), own: false, model: None, engine: None };
         let (gpus, caps) = parse_gpus(SMI, &[("GPU-aaa".into(), p(1)), ("GPU-bbb".into(), p(2))]);
         assert_eq!(caps, [("0".into(), "12.0".into()), ("1".into(), "12.0".into()), ("2".into(), "[N/A]".into())]);
         assert_eq!(gpus[0].id, "nvidia:0");
@@ -371,7 +387,22 @@ mod tests {
         std::fs::write(d.path().join("a.pid"), "12 /x").unwrap();
         std::fs::write(d.path().join("b.pid"), "junk").unwrap();
         std::fs::write(d.path().join("c.json"), "13 /x").unwrap();
-        assert_eq!(own_pids(d.path()), HashSet::from([12]));
+        assert_eq!(own_pids(d.path()), HashMap::from([(12, "a".to_owned())]));
+    }
+
+    #[test]
+    fn a_child_of_an_engine_is_that_engines() {
+        let own = HashMap::from([(10, "llama-x".to_owned())]);
+        let tree = |p| match p {
+            30 => 20,
+            20 => 10,
+            10 => 1,
+            _ => 0,
+        };
+        assert_eq!(owner(30, &own, tree).map(String::as_str), Some("llama-x")); // grandchild
+        assert_eq!(owner(10, &own, tree).map(String::as_str), Some("llama-x"));
+        assert_eq!(owner(40, &own, tree), None);
+        assert_eq!(parent(std::process::id()), std::os::unix::process::parent_id());
     }
 
     #[tokio::test]

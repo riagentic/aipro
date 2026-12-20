@@ -451,7 +451,8 @@ mod tests {
 
     #[test]
     fn memory_by_holder_then_kept_free_then_free() {
-        let p = |pid, b| GpuProc { pid, used_b: b, cmd: "/x/llama-server".into(), own: true, model: None };
+        let p =
+            |pid, b| GpuProc { pid, used_b: b, cmd: "/x/llama-server".into(), own: true, model: None, engine: None };
         let g = Gpu {
             id: "nvidia:0".into(),
             name: "G".into(),

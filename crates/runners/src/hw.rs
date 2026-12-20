@@ -22,6 +22,16 @@ pub struct GpuProc {
     /// The runtime's model name, when the probe could tell (Ollama).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// aipro's engine it belongs to (its pid file's name, `engine_proc`): the engine itself or a
+    /// child it started (Basalt's server starts `bin/basalt`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+/// The name of the engine process aipro runs for llama model `id` (its pid file's name).
+pub fn engine_proc(id: &str) -> String {
+    static NOT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^A-Za-z0-9_.-]").unwrap());
+    format!("llama-{}", NOT_WORD.replace_all(id, "_"))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -155,7 +165,8 @@ static MODEL_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)(?:-m
 /// The model file a server process runs (`-m` / `--model`), as a name.
 pub fn model_of(cmd: &str) -> String {
     let m = MODEL_FLAG.captures(cmd).map_or("", |c| c.get(1).unwrap().as_str());
-    base(m).strip_suffix(".gguf").unwrap_or_default().to_owned()
+    let m = base(m);
+    m.strip_suffix(".gguf").or_else(|| m.strip_suffix(".basalt")).unwrap_or_default().to_owned()
 }
 
 /// What a process is, from its command line.
@@ -210,6 +221,7 @@ pub fn holders_of(hw: &Hw, ollama_loaded: &[&str]) -> Vec<Holder> {
 
 /// A loaded model `measured` may correct.
 pub trait Measured {
+    fn id(&self) -> &str;
     fn name(&self) -> &str;
     fn runtime(&self) -> &str;
     fn loaded(&self) -> bool;
@@ -217,20 +229,30 @@ pub trait Measured {
 }
 
 /// Loaded models' GPU memory as measured per process — a runtime's own
-/// report can be far off (Ollama said 1.4 GB for a 9.7 GB runner). Models
-/// the processes do not name keep their reported size.
+/// report can be far off (Ollama said 1.4 GB for a 9.7 GB runner), and aipro's
+/// own llama engines report none. Models the processes do not name keep their
+/// reported size.
 pub fn measured<M: Measured + Clone>(models: &[M], hw: &Hw) -> Vec<M> {
-    let mut used: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut ollama: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut own: BTreeMap<&str, u64> = BTreeMap::new();
     for p in hw.gpus.iter().flat_map(|g| g.procs.iter().flatten()) {
         if let Some(m) = &p.model {
-            *used.entry(m).or_default() += p.used_b;
+            *ollama.entry(m).or_default() += p.used_b;
+        }
+        if let Some(e) = &p.engine {
+            *own.entry(e).or_default() += p.used_b;
         }
     }
     models
         .iter()
         .map(|m| {
             let mut m = m.clone();
-            if let Some(&b) = used.get(m.name()).filter(|_| m.loaded() && m.runtime() == "ollama") {
+            let b = match m.runtime() {
+                "ollama" => ollama.get(m.name()).copied(),
+                "llama" => own.get(engine_proc(m.id()).as_str()).copied(),
+                _ => None,
+            };
+            if let Some(b) = b.filter(|_| m.loaded()) {
                 m.set_vram_b(b);
             }
             m
@@ -335,7 +357,7 @@ mod tests {
 
     const MB: u64 = 1 << 20;
     fn proc_(pid: u32, used_b: u64, cmd: &str, own: bool, model: Option<&str>) -> GpuProc {
-        GpuProc { pid, used_b, cmd: cmd.into(), own, model: model.map(Into::into) }
+        GpuProc { pid, used_b, cmd: cmd.into(), own, model: model.map(Into::into), engine: None }
     }
     fn hw_of(gpus: Vec<Gpu>) -> Hw {
         Hw { gpus, ..NO_HW }
@@ -387,6 +409,9 @@ mod tests {
         vram_b: u64,
     }
     impl Measured for M {
+        fn id(&self) -> &str {
+            self.name
+        }
         fn name(&self) -> &str {
             self.name
         }
@@ -420,6 +445,21 @@ mod tests {
         assert_eq!(out.iter().map(|x| x.vram_b / MB).collect::<Vec<_>>(), [10_000, 1_400, 1_400]);
         // named exactly, not guessed
         assert_eq!(holders_of(&hw, &["x"])[0].label, "gemma4:12b");
+    }
+
+    #[test]
+    fn measured_an_own_engines_gpu_memory_is_what_its_processes_hold() {
+        let id = "llama/Muse-Glimmer-1.5-30B-UD-Q4_K_XL";
+        assert_eq!(engine_proc(id), "llama-llama_Muse-Glimmer-1.5-30B-UD-Q4_K_XL");
+        let pack = "/b/bin/basalt --serve --model /b/packs/Muse-Glimmer-1.5-30B-NVFP4.basalt --kv int8";
+        let p = GpuProc { engine: Some(engine_proc(id)), ..proc_(8, 18_000 * MB, pack, true, None) };
+        let hw = hw_of(vec![card("nvidia:1", 24_000 * MB, 18_000 * MB, false, Some(vec![p]))]);
+        let m = |name, loaded| M { name, runtime: "llama", loaded, vram_b: 0 };
+        let out = measured(&[m(id, true), m("llama/other", true), m(id, false)], &hw);
+        assert_eq!(out.iter().map(|x| x.vram_b / MB).collect::<Vec<_>>(), [18_000, 0, 0]);
+        // the pack it runs names it: aipro's, by its real weights
+        let h = &holders_of(&hw, &[])[0];
+        assert_eq!((h.who, h.label.as_str()), (Who::Aipro, "Muse-Glimmer-1.5-30B-NVFP4"));
     }
 
     #[test]
