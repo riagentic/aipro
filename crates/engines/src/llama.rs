@@ -1213,12 +1213,14 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         m.ctx = m.ctx.or(Some(would)); // loaded: what it was started with
         m.need_b = Some(need_b);
         m.quant = g.quant.clone();
+        m.engine = Some(r.own().unwrap_or("llama.cpp").to_owned());
         // Basalt runs its pack, not the listed file: show what runs
         if let Runner::Basalt(b) = r {
             let pack = basalt_pack(b, &g.path);
             m.quant = format!("{} · Basalt", pack_quant(&pack));
             if b.build_pack.is_some() {
                 m.size_b = tokio::fs::metadata(&pack).await.map_or(m.size_b, |x| x.len());
+                m.runs = Some(pack.to_string_lossy().into_owned());
             }
         }
         m.store = Some(Store::Linked);

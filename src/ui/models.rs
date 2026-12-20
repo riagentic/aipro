@@ -39,9 +39,13 @@ pub fn where_is(m: &Model) -> String {
     } else if to_get(m) {
         format!("downloads into ~/.aipro/models/{}/{}", m.runtime.as_str(), m.name)
     } else if let Some(path) = m.path.as_ref().filter(|p| !p.is_empty()) {
-        match &m.real {
+        let at = match &m.real {
             Some(real) if real != path => format!("{path}\n→ {real}"),
             _ => path.clone(),
+        };
+        match (&m.runs, &m.engine) {
+            (Some(runs), Some(e)) => format!("{at}\n{e} runs {runs}"),
+            _ => at,
         }
     } else if m.runtime == RuntimeId::Lmstudio {
         "in LM Studio's models folder".into()

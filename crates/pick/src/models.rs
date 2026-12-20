@@ -149,6 +149,14 @@ pub struct Model {
     /// Served only when asked for by id (or pinned).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by_name: Option<bool>,
+    /// The engine that runs it, when its runtime has more than one (aipro's llama: llama.cpp,
+    /// Strata, Basalt, TensorFold).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// The weights file its engine runs, when not the listed one (Basalt runs its pack for an
+    /// official GGUF).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs: Option<String>,
 }
 
 impl Model {
@@ -189,6 +197,8 @@ impl Model {
             license: None,
             spec: None,
             by_name: None,
+            engine: None,
+            runs: None,
         }
     }
 }
