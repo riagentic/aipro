@@ -122,11 +122,15 @@ pub static MODELS: [BasaltModel; 3] = [
         // the 4 slots' windows (the 2,003 MiB floor).
         resident_b: (17_194 + 2_003) * MIB,
         hybrid_floor_b: None,
-        // Basalt's page-locked checkpoint pool (4 GiB) and the server.
-        ram_b: 6_000_000_000,
-        hybrid_ram_b: 6_000_000_000,
+        // Basalt's page-locked checkpoint pool (4 GiB), the server, and the
+        // vision tower waiting in page-locked RAM (~1.6 GiB: the pack less
+        // its weights and drafter).
+        ram_b: 8_000_000_000,
+        hybrid_ram_b: 8_000_000_000,
         mmap_experts: false,
-        args: &["--max-running", "4"],
+        // Images and video: `dynamic` is its only mode; the tower streams into
+        // the prompt path's buffers per request, so no VRAM at rest.
+        args: &["--max-running", "4", "--vision", "dynamic"],
     },
 ];
 
@@ -320,7 +324,10 @@ mod tests {
         let p = basalt_plan(m, &[23 * GB, 20 * GB], 100 * GB).unwrap();
         assert_eq!((p.vram_b, p.hybrid), (vec![basalt_need_b(m), 0], false));
         let a = basalt_args(m, "/b/packs/p.basalt", "1", 0, false, 9);
-        assert_eq!([at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running")], ["int8", "524288", "4"]);
+        assert_eq!(
+            [at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running"), at(&a, "--vision")],
+            ["int8", "524288", "4", "dynamic"]
+        );
     }
 
     #[test]
