@@ -194,6 +194,8 @@ pub fn basalt_args(m: &BasaltModel, pack: &str, gpu: &str, reserve_b: u64, hybri
     let mut a: Vec<String> =
         ["serve", pack, "--gpu", gpu, "--kv", m.kv, "--max-context", &m.ctx.to_string()].map(String::from).into();
     a.extend(m.args.iter().map(|s| s.to_string()));
+    // An agent's `max_tokens` past the context's end is shortened to fit, not refused with a 400.
+    a.push("--fit-max-tokens".into());
     if m.mmap_experts && !hybrid {
         a.push("--mmap-experts".into());
     }
@@ -275,7 +277,7 @@ mod tests {
         assert_eq!((p.vram_b.clone(), p.hybrid, p.ram_b), (vec![basalt_need_b(m), 0], false, 12_000_000_000));
         let a = basalt_args(m, PACK, "1", 0, p.hybrid, 9);
         assert_eq!([at(&a, "--gpu"), at(&a, "--kv"), at(&a, "--max-context")], ["1", "int8", "131072"]);
-        assert!(a.iter().any(|x| x == "--mmap-experts"));
+        assert!(a.iter().any(|x| x == "--mmap-experts") && a.iter().any(|x| x == "--fit-max-tokens"));
         assert_eq!([at(&a, "--ple-io"), at(&a, "--vision")], ["ram", "dynamic"]);
         assert!(!a.iter().any(|x| x == "--gpu-mode")); // never a split: slower than one card
     }

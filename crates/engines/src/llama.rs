@@ -18,20 +18,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use aipro_contract::{Cap, Mode, Output, TaskId};
+use aipro_contract::{Cap, Mode, Output};
 use aipro_io::paths::{self, Place, StoreScan, files_in};
 use aipro_io::proc::{GRACE, POLICY, Proc, Spawn, engine_cpus, failure_from_log, free_port};
 use aipro_media::catalog::{Engine as CatalogEngine, Gpus, llama_assets, total_b};
-use aipro_pick::defaults::recommends;
+use aipro_pick::defaults::keeps_small;
 use aipro_pick::events::EvKind;
 use aipro_pick::models::{FileSize, Gguf, Model, Phase, RuntimeId, SHARD, Store, group_gguf, tasks_of, vram_need};
 use aipro_runners::basalt::{
     BasaltModel, basalt_args, basalt_cards, basalt_model, basalt_need_b, basalt_plan, is_basalt_pack,
 };
 use aipro_runners::fitq::{
-    CONTEXT as FITQ_CONTEXT, DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, PLE_ANON_RAM_B, fitq_args, fitq_cache_gib,
-    fitq_env, fitq_healthy, fitq_need_b, fitq_pack, fitq_parallel, fitq_parallel_suggestion, fitq_plan, fitq_run,
-    fitq_sees,
+    DRAFTER, MAX_CONTEXT as FITQ_MAX_CONTEXT, PLE_ANON_RAM_B, fitq_args, fitq_cache_gib, fitq_env, fitq_healthy,
+    fitq_need_b, fitq_pack, fitq_parallel, fitq_parallel_suggestion, fitq_plan, fitq_run, fitq_sees,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
 use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
@@ -67,28 +66,22 @@ fn engine_dir() -> PathBuf {
 static BUILDS: LazyLock<PathBuf> =
     LazyLock::new(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".llama-master/data/files/builds"));
 
-/// The coding model asks for 512K tokens (agents send whole repos): each engine takes the most it
-/// can (TensorFold and Strata 256K, a GGUF its trained window, llama.cpp's ladder halves it when it
-/// runs out of memory). It is loaded at that once and serves shorter asks as they come, never
-/// restarted for them. Reasoning gets 64K; every other model 16K: Hy-MT2 at 64K no longer fits one
-/// GPU, gemma-3 12B outgrows its estimate. A Strata model (Flash-Next: the reasoning "best") gets
-/// 64K too: Strata is tuned to it; a Basalt one takes its own (`BasaltModel::ctx`); a FITQ pack
-/// that is not the coding model the recipe's 32K.
-const CODE_CTX: u64 = 524_288;
+/// A model that may drive an agent asks for 512K tokens (agents send whole repos and work for
+/// hours): each engine takes the most it can (TensorFold and Strata 256K, a GGUF its trained
+/// window, llama.cpp's ladder halves it when it runs out of memory). It is loaded at that once and
+/// serves shorter asks as they come, never restarted for them. A default for a fixed-shape job
+/// (`keeps_small`: Hy-MT2, gemma-3) gets 16K: Hy-MT2 at 64K no longer fits one GPU, gemma-3 12B
+/// outgrows its estimate. A Basalt pack takes its own (`BasaltModel::ctx`, measured).
+const AGENT_CTX: u64 = 524_288;
 fn ctx_for(id: &str, path: &str) -> u64 {
     if let Some(m) = basalt_model(path) {
-        return m.ctx;
-    }
-    let code = recommends(TaskId::TextCode, id);
-    if fitq_pack(path).is_some() {
-        return if code { CODE_CTX.min(FITQ_MAX_CONTEXT) } else { FITQ_CONTEXT };
-    }
-    if code {
-        CODE_CTX
-    } else if recommends(TaskId::TextReason, id) || strata_model(path).is_some() {
-        65_536
-    } else {
+        m.ctx
+    } else if keeps_small(id) {
         16_384
+    } else if fitq_pack(path).is_some() {
+        FITQ_MAX_CONTEXT
+    } else {
+        AGENT_CTX
     }
 }
 
@@ -1412,10 +1405,11 @@ mod tests {
 
     #[test]
     fn contexts() {
-        assert_eq!(ctx_for("llama/Qwen3.8-27B-UD-Q4_K_XL", "/m/x.gguf"), 16_384, "no longer the coding default");
-        assert_eq!(ctx_for(aipro_pick::defaults::MUSE_GLIMMER_GGUF, "/m/x.gguf"), 524_288, "a GGUF: its window clamps");
-        assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384);
-        assert_eq!(ctx_for("llama/x", FLASH), 65_536);
+        let agent = ["llama/Qwen3.8-27B-UD-Q4_K_XL", aipro_pick::defaults::MUSE_GLIMMER_GGUF];
+        assert!(agent.iter().all(|id| ctx_for(id, "/m/x.gguf") == 524_288), "any agent model: its window clamps");
+        assert_eq!(ctx_for("llama/x", FLASH), 524_288, "Strata rounds it down to its 256K");
+        assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384, "a fixed-shape job");
+        assert_eq!(ctx_for("llama/Hy-MT2-30B-A3B-Q4_K_M", "/m/x.gguf"), 16_384, "translation, beside the others");
         assert_eq!(ctx_for("llama/x", INKLING), 65_536);
         assert_eq!(ctx_for("llama/x", QWEN4), 131_072, "VRAM only on one card, int8");
     }
@@ -1441,9 +1435,7 @@ mod tests {
         assert_eq!(runner(Kind::Cuda, pack, &bw, true, true, false), Runner::Llama, "no engine: not listed");
         assert_eq!(runner(Kind::Cuda, pack, &caps(&[("0", "8.9")]), true, true, true), Runner::Llama, "no Blackwell");
         assert!(is_pack(pack) && !is_pack("/m/x.gguf"));
-        assert_eq!((Runner::Fitq.own(), ctx_for("llama/x", pack)), (Some("TensorFold"), 32_768));
-        let code = aipro_pick::defaults::recommended(TaskId::TextCode).unwrap();
-        assert_eq!(ctx_for(code, pack), 262_144, "the coding model: the engine's most");
+        assert_eq!((Runner::Fitq.own(), ctx_for("tensorfold/x", pack)), (Some("TensorFold"), 262_144), "its most");
     }
 
     #[test]

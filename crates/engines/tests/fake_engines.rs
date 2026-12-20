@@ -301,7 +301,11 @@ async fn streams_and_shares_one_load(m: &Machine) {
     assert_eq!((load.p.mode, load.fits_gpu), (Some(Mode::Vram), Some(true)));
     assert!(progress.iter().any(|p| p.p.unit.as_deref() == Some("tok/s") && p.p.note.as_deref() == Some("2 tokens")));
     let call = &m.calls_of("ok-a.gguf")[0];
-    assert_eq!((arg(call, "-c"), arg(call, "-dev"), arg(call, "-fit")), ("16384", "CUDA0", "off"), "planned");
+    assert_eq!(
+        (arg(call, "-c"), arg(call, "-dev"), arg(call, "-fit")),
+        ("65536", "CUDA0", "off"),
+        "planned at its trained window"
+    );
     assert_eq!(loaded().await, ["llama/ok-a"]);
     // loaded: served as is
     assert!(ask(m, "ok-a", &[]).await.0.is_ok());
@@ -323,16 +327,16 @@ async fn context_ladder(m: &Machine, pool: &FakePool) {
     let (out, _) = ask(m, "oomctx", &[]).await;
     assert!(out.is_ok(), "{out:?}");
     let ctx: Vec<String> = m.calls_of("oomctx.gguf").iter().map(|c| arg(c, "-c").to_string()).collect();
-    assert_eq!(ctx, ["16384", "8192"]);
+    assert_eq!(ctx, ["65536", "32768", "16384", "8192"], "its trained window, halved");
     assert_eq!(pool.fit("llama/oomctx"), Some(Fit { ctx: 8192, extra_b: 0 }));
     let said = events::drain();
     let retry = said.iter().find(|e| e.kind == EvKind::Retry).unwrap();
-    assert_eq!(retry.text, "out of memory at 16384 tokens of context — trying 8192");
+    assert_eq!(retry.text, "out of memory at 65536 tokens of context — trying 32768");
     // the next load starts where the last one ended
     LLAMA.unload("llama/oomctx").await;
     assert!(ask(m, "oomctx", &[]).await.0.is_ok());
     assert_eq!(arg(m.calls_of("oomctx.gguf").last().unwrap(), "-c"), "8192");
-    assert_eq!(m.calls_of("oomctx.gguf").len(), 3);
+    assert_eq!(m.calls_of("oomctx.gguf").len(), 5);
     assert_eq!(pool.fit("llama/oomctx"), Some(Fit { ctx: 8192, extra_b: 0 }));
     LLAMA.stop().await;
 }
@@ -341,7 +345,7 @@ async fn weights_ladder(m: &Machine, pool: &FakePool) {
     gguf(&m.models().join("oomw.gguf"), 256 * MIB);
     assert!(ask(m, "oomw", &[]).await.0.is_ok());
     assert_eq!(m.calls_of("oomw.gguf").len(), 2);
-    assert_eq!(pool.fit("llama/oomw"), Some(Fit { ctx: 16_384, extra_b: 2 * GB }));
+    assert_eq!(pool.fit("llama/oomw"), Some(Fit { ctx: 65_536, extra_b: 2 * GB }));
     assert!(events::drain().iter().any(|e| e.text == "out of GPU memory — moving more of the model to RAM"));
     LLAMA.stop().await;
 }
@@ -474,7 +478,11 @@ async fn runners(m: &Machine, pool: &FakePool) {
     assert!(listed("Inkling-2-Mini-NVFP4-MX8").await.is_none());
     assert!(ask("Inkling-2-Mini-Q4_K_M", &inkling).await.is_ok());
     let call = m.calls().pop().unwrap();
-    assert_eq!((call["model"].as_str(), arg(&call, "-c")), (Some("Inkling-2-Mini-Q4_K_M.gguf"), "16384"));
+    assert_eq!(
+        (call["model"].as_str(), arg(&call, "-c")),
+        (Some("Inkling-2-Mini-Q4_K_M.gguf"), "65536"),
+        "its trained window"
+    );
     LLAMA.stop().await;
     // a Blackwell card beside it: the pack, by its own name, on Basalt, on that card only — though
     // card 0 has as much room; the GGUF stays llama.cpp's
@@ -513,7 +521,7 @@ async fn runners(m: &Machine, pool: &FakePool) {
     assert_eq!(LLAMA.run(c).await, Ok(Output::Value { value: json!("Hello") }));
     let call = m.calls().pop().unwrap();
     assert_eq!((call["model"].as_str(), call["args"][0].as_str()), (Some("strata"), Some("unsloth-ud-q4_k_xl")));
-    assert_eq!((arg(&call, "--gpu"), arg(&call, "--context")), ("0", "65536"));
+    assert_eq!((arg(&call, "--gpu"), arg(&call, "--context")), ("0", "262144"), "its longest");
     assert_eq!(Path::new(arg(&call, "--gguf-dir")), flash.parent().unwrap());
     let progress = seen.progress.lock().unwrap().clone();
     assert!(progress.iter().any(|p| p.p.mode_detail.as_deref() == Some("Strata: GPU + RAM")));

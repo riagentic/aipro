@@ -16,8 +16,8 @@ const GIB: u64 = 1 << 30;
 
 /// The drafter's folder, looked for beside the pack's folder.
 pub const DRAFTER: &str = "Qwen4-35B-A3B-DFlash2-FITQ-6.00bpw";
-/// The context it is started with when it is not the coding model (the recipe's: the GPU-only room
-/// below was measured at it).
+/// The shortest context it shrinks to when the longest does not fit (the recipe's: the GPU-only
+/// room below was measured at it).
 pub const CONTEXT: u64 = 32_768;
 /// The engine's longest context (`--context` takes at most 262 144).
 pub const MAX_CONTEXT: u64 = 262_144;

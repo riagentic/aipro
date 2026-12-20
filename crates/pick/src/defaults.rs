@@ -89,6 +89,15 @@ pub const TIERED: &[(TaskId, Quality, &str)] = &[
     (TaskId::VisionRead, Quality::Best, "llama/gemma-4-26B-A4B-it-UD-Q8_K_XL"),
 ];
 
+/// A default for a fixed-shape job (translation, labels, pictures): short inputs, and it must fit
+/// beside the others, so it keeps a short context. Every other text model may drive an agent and
+/// gets the longest its engine holds.
+pub fn keeps_small(id: &str) -> bool {
+    let agent = |t: TaskId| matches!(t, TaskId::TextChat | TaskId::TextCode | TaskId::TextReason);
+    let rows = RECOMMENDED.iter().copied().chain(TIERED.iter().map(|r| (r.0, r.2)));
+    rows.into_iter().any(|(t, m)| !agent(t) && m == id)
+}
+
 /// The recommended model for a task.
 pub fn recommended(t: TaskId) -> Option<&'static str> {
     RECOMMENDED.iter().find(|r| r.0 == t).map(|r| r.1)
@@ -118,5 +127,7 @@ mod tests {
         }
         assert_eq!(recommended(TaskId::TextTranslate), Some(HY_MT2_30B));
         assert!(recommends(TaskId::TextCode, MUSE_GLIMMER_GGUF) && !recommends(TaskId::TextChat, HY_MT2_30B));
+        assert!(keeps_small(HY_MT2_30B) && keeps_small("llama/gemma-3-12b-it-Q8_0"), "fixed-shape jobs");
+        assert!(![MUSE_GLIMMER, MUSE_GLIMMER_GGUF, QWEN38_FLASH_NEXT, "llama/any"].into_iter().any(keeps_small));
     }
 }
