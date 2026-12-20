@@ -19,7 +19,7 @@ const QWEN38_FLASH_NEXT: &str = "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL";
 /// only where Basalt runs (a Blackwell card, Basalt built). Ahead of Qwen4-35B-A3B on Meta's table
 /// (AA index 34 vs 25, Terminal-Bench 34.9 vs 21.2, DeepSWE 74.1 vs 63.0) in a third of the output
 /// tokens. The text and code default: switch it here, in one place.
-pub const MUSE_GLIMMER: &str = "llama/Muse-Glimmer-1.5-30B-NVFP4";
+pub const MUSE_GLIMMER: &str = "basalt/Muse-Glimmer-1.5-30B-NVFP4";
 
 /// Where Basalt can't run: Unsloth's UD-Q4_K_XL from Meta's INT4 quantization-aware checkpoint,
 /// on llama.cpp with its DFlash 2 drafter beside it.

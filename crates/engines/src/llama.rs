@@ -167,6 +167,18 @@ async fn basalt_packs() -> Vec<Gguf> {
     out
 }
 
+/// A model's id: its runner's name when only that runner reads the file (`basalt/<pack>`,
+/// `tensorfold/<pack>`), else `llama/<name>` (llama.cpp or Strata, whichever this machine has:
+/// the id stays the same).
+fn model_id(g: &Gguf) -> String {
+    let runner = match () {
+        _ if is_basalt_pack(&g.path) => "basalt",
+        _ if fitq_pack(&g.path).is_some() => "tensorfold",
+        _ => "llama",
+    };
+    format!("{runner}/{}", g.name)
+}
+
 /// A file only its own engine reads (no llama.cpp header): a Basalt or a FITQ pack.
 fn is_pack(path: &str) -> bool {
     is_basalt_pack(path) || fitq_pack(path).is_some()
@@ -979,7 +991,7 @@ async fn spawn(
                 None => match fitq_full().await {
                     Ok(b) => b,
                     Err(e) => {
-                        event(&format!("llama/{}", g.name), EvKind::Failed, &format!("engine without its lib/: {e}"));
+                        event(&model_id(g), EvKind::Failed, &format!("engine without its lib/: {e}"));
                         fitq_bin().await.ok_or("TensorFold: tensorfold-native is gone")?
                     }
                 },
@@ -997,7 +1009,7 @@ async fn spawn(
             let libs = match g.sees.then_some(cublas13().await) {
                 Some(Ok(dir)) => Some(lib_path(&dir, std::env::var("LD_LIBRARY_PATH").ok().as_deref())),
                 Some(Err(e)) => {
-                    event(&format!("llama/{}", g.name), EvKind::Failed, &format!("images off: {e}"));
+                    event(&model_id(g), EvKind::Failed, &format!("images off: {e}"));
                     None
                 }
                 None => None,
@@ -1164,8 +1176,8 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     let servers = lock(&SERVERS).clone();
     let kind = bin.as_ref().map_or(Kind::Cpu, |b| b.kind);
     let vulkan = kind == Kind::Vulkan;
-    let model = |name: &str, size_b: u64, tasks: Vec<Cap>| {
-        let mut m = Model { tasks, size_b, need_b: Some(need(size_b)), ..Model::new(name, RuntimeId::Llama, true) };
+    let model = |id: String, name: &str, size_b: u64, tasks: Vec<Cap>| {
+        let mut m = Model { id, tasks, size_b, need_b: Some(need(size_b)), ..Model::new(name, RuntimeId::Llama, true) };
         if let Some(s) = servers.get(&m.id) {
             state(&mut m, s, vulkan);
         }
@@ -1178,7 +1190,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
             let g = g.clone();
             tokio::spawn(async move { layout_for(&g).await }); // read in the background
         }
-        let id = format!("llama/{}", g.name);
+        let id = model_id(g);
         let r = runner_of(kind, &g.path, &caps).await;
         if is_pack(&g.path) && matches!(r, Runner::Llama) {
             continue; // only its own engine reads it: not here, or no Blackwell card
@@ -1201,7 +1213,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
                 None => need(g.size_b),
             },
         };
-        let mut m = model(&g.name, g.size_b, tasks_for(g));
+        let mut m = model(id.clone(), &g.name, g.size_b, tasks_for(g));
         m.ctx = m.ctx.or(Some(would)); // loaded: what it was started with
         m.need_b = Some(need_b);
         m.quant = g.quant.clone();
@@ -1223,7 +1235,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     }
     for e in entries().await.into_iter().filter(|e| e.engine == CatalogEngine::Llama && !names.contains(e.id.as_str()))
     {
-        let mut m = model(&e.id, e.size_b, e.tasks.clone());
+        let mut m = model(format!("llama/{}", e.id), &e.id, e.size_b, e.tasks.clone());
         (m.params, m.quant, m.family) = (e.params.clone(), e.quant.clone(), e.family.clone());
         (m.download_b, m.by) = (Some(total_b(&e)), e.by.clone());
         models.push(m);
@@ -1243,7 +1255,10 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
     let note = match &bin {
         None => "llama.cpp installs on first use".into(),
         Some(_) if !live.is_empty() => {
-            format!("{} in memory", live.iter().map(|id| &id["llama/".len()..]).collect::<Vec<_>>().join(", "))
+            format!(
+                "{} in memory",
+                live.iter().map(|id| id.split_once('/').map_or(id.as_str(), |x| x.1)).collect::<Vec<_>>().join(", ")
+            )
         }
         Some(b) => {
             let kind = format!("{:?}", b.kind).to_uppercase();

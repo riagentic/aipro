@@ -147,10 +147,11 @@ fn pick_the_quality_profiles_for_coding_and_reasoning() {
     assert_eq!(got(&pick(&at(task(TaskId::TextReason), Best), &c)), "llama/Qwen3.8-Flash-Next-UD-Q4_K_XL (quality)");
     // above: Basalt's pack not here, its GGUF stands in; listed (Basalt runs), the pack is the default
     let mut with_pack = ms.to_vec();
-    with_pack.push(llama("Muse-Glimmer-1.5-30B-NVFP4", 19.0));
+    with_pack
+        .push(Model { id: "basalt/Muse-Glimmer-1.5-30B-NVFP4".into(), ..llama("Muse-Glimmer-1.5-30B-NVFP4", 19.0) });
     let c = Ctx { preferred: defaults(&BTreeMap::new()), ..ctx(&with_pack) };
     for t in [TaskId::TextCode, TaskId::TextReason, TaskId::TextChat] {
-        assert_eq!(got(&pick(&task(t), &c)), "llama/Muse-Glimmer-1.5-30B-NVFP4 (pinned)", "{t:?}");
+        assert_eq!(got(&pick(&task(t), &c)), "basalt/Muse-Glimmer-1.5-30B-NVFP4 (pinned)", "{t:?}");
     }
     // the user's own choice replaces every profile
     let mine = Ctx {
@@ -512,7 +513,7 @@ fn a_model_is_named_by_its_file_and_engine_everywhere() {
     let mut m = Model::new("Muse-Glimmer-1.5-30B-NVFP4", RuntimeId::Llama, true);
     assert_eq!(m.label(), "Muse-Glimmer-1.5-30B-NVFP4 · llama.cpp");
     m.engine = Some("Basalt".into());
-    assert_eq!(label_of("llama/Muse-Glimmer-1.5-30B-NVFP4", &[m.clone()]), "Muse-Glimmer-1.5-30B-NVFP4 · Basalt");
-    assert_eq!(label_of("llama/gone", &[m]), "llama/gone");
+    assert_eq!(label_of(&m.id.clone(), &[m]), "Muse-Glimmer-1.5-30B-NVFP4 · Basalt");
+    assert_eq!(label_of("llama/gone", &[]), "llama/gone");
     assert_eq!(Model::new("gemma4:12b", RuntimeId::Ollama, true).engine_name(), "Ollama");
 }
