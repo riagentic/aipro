@@ -30,7 +30,7 @@ publish.workspace = true
 # a clone builds as it is, and the app runs on the aio-rs it was built on.
 [dependencies]
 # tls: the door to other machines (`aipro --door`) serves over TLS.
-aio = { package = "aio-rs", version = "0.8.2", features = ["kit", "compat", "server", "tls"] }
+aio = { package = "aio-rs", version = "0.8.3", features = ["kit", "compat", "server", "tls"] }
 aipro-contract = { path = "crates/contract" }
 aipro-runners = { path = "crates/runners" }
 aipro-media = { path = "crates/media" }
@@ -41,11 +41,11 @@ aipro-engines = { path = "crates/engines" }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 serde = { workspace = true, features = ["rc"] }
 # The tray's routes and the busy icon (aio_shell::desktop).
-aio-shell = { package = "aio-rs-shell", version = "0.8.2", default-features = false }
+aio-shell = { package = "aio-rs-shell", version = "0.8.3", default-features = false }
 
 # `aio::testing` for the tests alone: the app's own builds leave it out.
 [dev-dependencies]
-aio = { package = "aio-rs", version = "0.8.2", features = ["testing"] }
+aio = { package = "aio-rs", version = "0.8.3", features = ["testing"] }
 
 
 [profile.release]

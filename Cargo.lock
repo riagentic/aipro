@@ -13,9 +13,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50d61f70736b4c8f22e6424199d7adef0b002152d03bd005e57cf8c39f0283eb"
+checksum = "909efbc3af00d555493dec47f4201e748a81765aadf8e85ec37efa557d3b3bee"
 dependencies = [
  "aio-rs-auth",
  "aio-rs-core",
@@ -41,9 +41,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93588e2d296c0783081c1a1106d77df088338b337b4e648882f497c603a188ff"
+checksum = "00ee88d1fb8c090bba52f0368c28290dedef0389db5ad811f5511feb089f1e72"
 dependencies = [
  "aio-rs-air-macro",
  "keyboard-types",
@@ -51,18 +51,18 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-air-macro"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f20eabb6ed5222ac58960cba40c5f1eb497d0b3aa59e240343352d1a518ba2f"
+checksum = "17f6ff6df2f7685d8113a20f23141038bcbf337faf6f64724faf11626f447c36"
 dependencies = [
  "aio-rs-air-rsx",
 ]
 
 [[package]]
 name = "aio-rs-air-rsx"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "743e675700fecf6c7c708bea1d5ae96858159e96b7eaa6ab6c8f57291bc77a1c"
+checksum = "14ea5bb6bcfd7a2728f9d2cdadee10ccd65b3bc7fb07cdda6eb3eb082e345940"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -70,9 +70,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-auth"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f29e859396c2b65a4487cd8acc989da1036a6a42a1d5d0e4cb0239fcea8a4b07"
+checksum = "49a1b23fb3c214cf557906353ce8715d8ee61c4aad16d491f1cccf4e7edb0380"
 dependencies = [
  "aio-rs-config",
  "aio-rs-net",
@@ -93,9 +93,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-config"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "876f80f61415c96e0fbd08e68bbffc4722dbc0d0d43f4fdf59d779734a47ebb3"
+checksum = "891389e22eb3c50ff1fe064a66c0430232a863e1cae607d0f013a68838dc7ebc"
 dependencies = [
  "aio-rs-macros",
  "base64 0.23.1",
@@ -107,9 +107,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-config-macro"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a69bd89505f9cf3e87ec3401ac23c5a6d879c36180a7ce7b4e26326a0a4bfb33"
+checksum = "3dc2754f68efcb8a5a83d1327df3b04d46505ddf23d50011f0b30e3ff5f0c410"
 dependencies = [
  "aio-rs-config",
  "proc-macro2",
@@ -119,9 +119,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-core"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e911a83614f0c2e2b4d58940bed9603afba20b4f22cad212f2aa9e85c7e8e66"
+checksum = "30ca8a659a073c4d4c6794f4ea1d45c7dd4e0808511adb6301f0d094c820c890"
 dependencies = [
  "aio-rs-air",
  "aio-rs-auth",
@@ -168,9 +168,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-cpace"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfc245691c1f5c19e3aa56b931cd75c001612ed267eb4fb2875e4e2e7e5cf97b"
+checksum = "53703c499d1bbefec7ba1fcb48e3188a9ff71f94e49c6d2e58074895a882808b"
 dependencies = [
  "aio-rs-config",
  "aio-rs-net",
@@ -187,9 +187,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-hw"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9c5c14977c67d1a273c4a309c84c6bcd471cd92516c21497e69d4f4a331305e"
+checksum = "ab8d7b1d3f8429421659470d9776321be626a344e4be015f6d1142dca8d73525"
 dependencies = [
  "aio-rs-config",
  "futures-util",
@@ -201,9 +201,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-i18n"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d986b031b31432d9a5c59406c1b09c99eef446aad7b3a5cd78b90dc08f53efab"
+checksum = "36a5e472b867fe8e12f2f1ca86eda618f536563a01d3653f73e0634f0ce1b8e7"
 dependencies = [
  "js-sys",
  "libc",
@@ -212,9 +212,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-json"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc66f861656b88f8d7c5403d498d5d1d480c11d5ef34051f998cdf08b5319814"
+checksum = "6d93fba6ea772183265c01fa4992bb6947b9a1b6794cb3583bb8a4ff3a34723c"
 dependencies = [
  "ring",
  "serde",
@@ -224,9 +224,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-kit"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "137bb5e516a843c3d5d22747f40851386f9280cf428549445624bfb04506ee5e"
+checksum = "7bb264806abd1245dc30a823fc4d063ad227f2e086f6846d3313cf983063b88f"
 dependencies = [
  "aio-rs-air",
  "aio-rs-config",
@@ -243,9 +243,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-macros"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "088cdb10521d8bd0620a690a8281a26c6f8456dad95d31e8c3b4a83f593e924e"
+checksum = "2e941779e34705b5871789b3a4d609064412a326b1589bd46a94044dcde0f1ec"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -254,9 +254,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-net"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23469f26406fa59464fd79cdda22422a929ffe847101b54ec48d4aad6c5a3e66"
+checksum = "353ed56fd51a0d8e73c6e36ec92c5eee658ce1b83f4cd9483a0b0f9aa0d5b6be"
 dependencies = [
  "aio-rs-config",
  "axum",
@@ -280,15 +280,15 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-schema"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f260c7f4622aebe5663796246f78ffcd3da4d74ad09814d904d400585689b95"
+checksum = "729ec4a1ba1c9c4e99237feeabdf82b25b36e315b3343a2ba2e2396a0be30a4f"
 
 [[package]]
 name = "aio-rs-shell"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1df8984eaafc65d1517e838c3d74e1cf1e272234ba09b5d10d31e123d204d17"
+checksum = "e8396facc3e98f4a62948ca514361af10d789b3d733843243ea59091635b1549"
 dependencies = [
  "aio-rs",
  "aio-rs-air",
@@ -310,9 +310,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-testing"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb125627b1d369e23ed57b7e7454be4dd9741b656a9f9cfc2dcec5b97fa25a2a"
+checksum = "e574c96b6e218e2cd24510ef05deb784d8ee5c9d1dc191e88591d2587e8033be"
 dependencies = [
  "aio-rs-air",
  "aio-rs-core",
@@ -329,9 +329,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-ui"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "154c19088e37b813fbc2ae4a15d9b0880920b69042040cf926681553cf86f791"
+checksum = "7c5beff8116325905c66c38daf66e2ecbaac5c4930d857922ec1cb7ab064a2f5"
 dependencies = [
  "aio-rs-air",
  "aio-rs-config",
@@ -349,9 +349,9 @@ dependencies = [
 
 [[package]]
 name = "aio-rs-update"
-version = "0.8.2"
+version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8acc749b76b0ab1b79cd6ed2c9cf98ad3ed813d21b9d4fde52a781d38dc62e97"
+checksum = "db15cdb4f41716148c5f8ac5bb328633647e9cbd595a2930d6ac9044e2dc0b0c"
 dependencies = [
  "aio-rs-config",
  "base64 0.23.1",
