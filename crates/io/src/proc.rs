@@ -850,7 +850,8 @@ mod tests {
             })
             .await
         );
-        assert!(cmdline(kid).starts_with("sleep 300"));
+        // `$!` is said once forked, maybe before the kid execs `sleep`.
+        assert!(until(|| cmdline(kid).starts_with("sleep 300")).await, "kid {kid} never ran sleep");
         p.stop(GRACE).await;
         assert!(until(|| !alive(kid)).await, "grandchild {kid} outlived stop");
     }
