@@ -21,4 +21,4 @@ Its version is `[app] version` (major.minor) in aio.toml; each build is
 More targets in one `ax build`: `[build] targets` in aio.toml.
 
 The app is `src/lib.rs`; `app/` is its launcher; aio.toml its one config.
-The guide: https://github.com/riagentic/aio-rs/blob/v0.7.2/docs/README.md
+The guide: https://github.com/riagentic/aio-rs/blob/v0.8.2/docs/README.md
