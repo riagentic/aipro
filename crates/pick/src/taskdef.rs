@@ -234,9 +234,7 @@ pub fn task_io(t: TaskId) -> TaskIo {
         TextChat => ("{ messages } or { text } — write · fix · reply · summarize · extract", "value: string"),
         TextTranslate => ("{ text, to, from? }", "value: string"),
         TextClassify => ("{ text, labels }", "value: { label | null, raw }"),
-        TextCode => {
-            ("{ messages } (agentic coding; 64K tokens)", "value: string · with params.tools: { text, tool_calls }")
-        }
+        TextCode => ("{ messages } (agentic coding)", "value: string · with params.tools: { text, tool_calls }"),
         TextReason => ("{ messages } (expert questions)", "value: string"),
         VisionRead => ("{ messages } (images: file paths) or { text, image }", "value: string"),
         ImageGenerate => ("{ prompt, negative? }", "files: one PNG; meta: { seed, width, height, asked?, notice? }"),

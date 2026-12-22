@@ -2,7 +2,6 @@
 //! (epoch ms). One module per TS file of the Deno aipro's `src/lib`.
 
 pub mod engine;
-pub mod linger;
 pub mod load;
 pub mod openai;
 pub mod params;

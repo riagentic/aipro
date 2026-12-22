@@ -19,9 +19,6 @@ pub struct ImageMeta {
     pub height: u32,
 }
 
-/// Longest signature we ever need to see (RIFF….WEBPVP8?).
-pub const SNIFF_BYTES: usize = 32;
-
 fn u16be(b: &[u8], i: usize) -> u32 {
     u32::from(u16::from_be_bytes([b[i], b[i + 1]]))
 }

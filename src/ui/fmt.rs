@@ -79,7 +79,8 @@ pub fn dur(ms: u64) -> String {
     } else if ms < 60_000 {
         format!("{} s", fixed(ms as f64 / 1000.0, 1))
     } else {
-        format!("{}m {}s", ms / 60_000, round((ms % 60_000) as f64 / 1000.0))
+        let s = round(ms as f64 / 1000.0) as u64;
+        format!("{}m {}s", s / 60, s % 60)
     }
 }
 

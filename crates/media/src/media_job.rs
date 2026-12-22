@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::catalog::Entry;
 use crate::media::given;
-use crate::media_catalog::{AUDIO_MODEL, CatalogEntry, VOICES, comfy_parts, makes_own_sound, model_by_id};
+use crate::media_catalog::{CatalogEntry, VOICES, comfy_parts, makes_own_sound, model_by_id};
 use crate::media_plan::{FramePlan, Shape, Size, frame_plan, model_size, native_size};
 
 /// A request's `params`, as the app sent them.
@@ -424,9 +424,6 @@ pub fn speech_job(e: &Entry, input: &Input, p: &Params, w: &Where, is_file: bool
         speech_model: SpeechModel { spec: spec.clone(), path: (w.dir_of)(&e.id), engine, handle, code },
     }
 }
-
-/// The soundtrack model (what an "audio" request runs).
-pub const SOUNDTRACK: &str = AUDIO_MODEL.id;
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]

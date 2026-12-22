@@ -1,9 +1,8 @@
 //! tests/lib.test.ts — the parts on these modules (the rest: pick, models, hw, catalog … crates).
 mod common;
 
-use aipro_contract::Status::{Active, Done, Queued};
+use aipro_contract::Status::{Done, Queued};
 use aipro_contract::{Cap, Input, Msg, Req, Role, ToolCall};
-use aipro_sched::linger::lingering;
 use aipro_sched::load::{MINUTE_MS, add_busy, load_per_minute, trim_load};
 use aipro_sched::openai::{ask_of, error_of, need_of, reply_of, sse_of, who_of};
 use aipro_sched::params::{TEXT_PARAMS, check_params};
@@ -207,22 +206,6 @@ fn a_request_refused_for_room_does_not_hold_the_queue() {
     let f = Facts { loaded: vec!["small".into()], ..Facts::default() };
     let gate = start_gate(&NO_POLICY, &NO_SHARE, me, &[late], true, 1, 6_000, &f);
     assert_eq!(gate, None, "the loaded model ends its turn for a model that cannot load");
-}
-
-#[test]
-fn linger_a_finished_request_stays_3_s_fades_1_s_or_yields_to_its_apps_next() {
-    let r = |id, app, status, at, end| req(id, app, "", status, end, at);
-    const T: u64 = 100_000;
-    let ids = |now, reqs: &[Req]| -> Vec<String> {
-        lingering(reqs, now).iter().map(|x| format!("{}{}", x.r.id, if x.fading { "~" } else { "" })).collect()
-    };
-    let done = r("a1", "gn", Done, T - 500, T);
-    assert_eq!(ids(T + 1_000, std::slice::from_ref(&done)), ["a1"]); // still shown
-    assert_eq!(ids(T + 3_500, std::slice::from_ref(&done)), ["a1~"]); // fading
-    assert!(ids(T + 4_100, std::slice::from_ref(&done)).is_empty()); // gone
-    // the same app's next request takes its place at once; another app's does not
-    assert_eq!(ids(T + 1_000, &[done.clone(), r("a2", "gn", Active, T + 900, 0)]), ["a2"]);
-    assert_eq!(ids(T + 1_000, &[done, r("b1", "isay", Active, T + 900, 0)]), ["a1", "b1"]);
 }
 
 #[test]

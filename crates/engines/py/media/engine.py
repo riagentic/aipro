@@ -708,12 +708,11 @@ DISPLAY_RESERVE_SHARE = 0.3
 DISPLAY_HEADROOM_BYTES = 2 * 1024**3
 # What a card that drives the screen may hold STEADILY, and what it may touch
 # for a moment. Weights are steady — they sit there for the whole run — so
-# they are held to the fair-use share; a decode or an attention peak is
-# transient and may go higher. On the 24 GB cards this was tuned against that
+# they are held to the fair-use share; the rest is room for a decode or an
+# attention peak. On the 24 GB cards this was tuned against that
 # is 16 GB steady and 20 GB at the peak, which with a headless second card is
 # a 40 GB working set and 44 GB at full stretch.
 FAIR_USE_SHARE = 0.66
-PEAK_SHARE = 0.83
 
 # What each card already had on it before this worker allocated anything,
 # sampled once. That is the desktop's real footprint: not a share of the card,
@@ -756,22 +755,6 @@ def _display_reserve(total: int, used: int = -1) -> int:
     # needs, which no measurement of the desktop can see coming.
     return max(measured, int(total * (1 - FAIR_USE_SHARE)))
 
-
-def _peak_free(t, index: int) -> int:
-    """What a card may hold for a MOMENT — a decode, an attention peak.
-
-    Higher than `_usable_free`, which is the steady allowance for weights.
-    The difference is deliberate slack: a transient allocation may use it, a
-    resident one may not, and that is the whole distinction between a working
-    set that fits and one that fits until the last step.
-    """
-    try:
-        free, total = t.cuda.mem_get_info(index)
-    except Exception:
-        return 0
-    if index not in _display_devices():
-        return int(free)
-    return max(0, min(int(free), int(total * PEAK_SHARE)))
 
 # Room left on every card for the forward pass itself.
 #

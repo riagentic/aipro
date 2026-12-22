@@ -8,7 +8,7 @@
 export type TaskId =
   | "text.chat" // messages / prompt → text: write · fix · reply · summarize · extract
   | "text.translate" // text → text in another language
-  | "text.classify" // text + labels → label (+ scores)
+  | "text.classify" // text + labels → label
   | "text.code" // messages → code (agentic coding: tools, long context)
   | "text.reason" // messages → a worked answer (expert reasoning)
   | "vision.read" // image (+ question) → text: caption · OCR · Q&A
@@ -84,7 +84,7 @@ export type Why = "asked" | "pinned" | "shared" | "quality" | "fallback";
 export type Served = {
   model: string; // stable id, e.g. "ollama/qwen3:1.7b"
   name: string;
-  engine: string; // ollama · lmstudio · llama · whisper · speech · music · media
+  engine: string; // ollama · lmstudio · llama · whisper · speech · music · media · colorize · forecast
   task: Task;
   why: Why;
   note: string; // e.g. the fallback reason, or "asked best; the best here is normal"
@@ -248,6 +248,7 @@ export type Req = {
   boost?: number; // queue order the user set (Requests tab): higher starts first
   ran?: number; // when it started running (its run time = end - ran)
   priority?: Priority; // the app's: interactive or background
+  prefill?: number; // text: how fast the prompt was read, tok/s
 };
 
 /** A file aipro wrote (in ~/.aipro/outputs) — the app copies or moves it. */
@@ -274,6 +275,7 @@ export type Chunk =
     steps?: number;
     mode?: Mode; // media: where the work runs, as the engine placed it
     modeDetail?: string; // e.g. "2 cards", "layer by layer from RAM"
+    prefill?: number; // text: how fast the prompt was read, tok/s
   };
 
 /** Where a media job runs, fastest first: every weight on the GPUs; weights
@@ -324,6 +326,7 @@ export type ModelInfo = {
   edits?: boolean; // image: also changes a given image
   license?: string; // set when it limits use, e.g. "… — non-commercial"
   spec?: ModelSpec; // media: what it renders — sizes, steps, clip length …
+  ctx?: number; // text: its context in tokens, prompt and answer together
   byName?: boolean; // never picked for a plain task: ask for it by id
 };
 

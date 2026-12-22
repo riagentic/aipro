@@ -213,7 +213,7 @@ pub fn Apps() -> View {
     rsx! {
         Page {
             title: "Apps",
-            sub: "Every app that used aipro, most important first. Waiting apps take turns 2:1 down this list, so a busy app never shuts out the rest. When the GPU cannot hold every app's model, the higher app keeps its model and may stop a lower one to make room.",
+            sub: "Every app that used aipro, most important first. Waiting apps take turns 2:1 down this list, so a busy app never shuts out the rest. Started work is never stopped for another app.",
             if let Some(solo) = policy.with(|p| p.solo.clone()) {
                 div { class: "banner",
                     "👑 Only "

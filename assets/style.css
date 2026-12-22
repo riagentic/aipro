@@ -232,9 +232,6 @@ select {
 .side-now .pill i {
   margin-top: 5px;
 }
-.row.now .pill {
-  font-size: 14px;
-}
 .main {
   overflow: auto;
 }
@@ -343,15 +340,6 @@ select {
   padding: 22px 16px;
   color: var(--dim);
   text-align: center;
-}
-.pad {
-  padding: 16px;
-}
-.two {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  align-items: start;
 }
 
 /* fixed columns keep lists aligned */
@@ -625,11 +613,6 @@ select {
     transform: translateX(333%);
   }
 }
-.meters {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
 .meters-row {
   display: grid;
   grid-template-columns: 2fr 1fr;
@@ -795,9 +778,6 @@ select:focus-visible {
   .stats {
     grid-template-columns: repeat(3, 1fr);
   }
-  .two {
-    grid-template-columns: 1fr;
-  }
   .pg {
     padding: 20px 16px;
   }
@@ -920,16 +900,6 @@ input[type="number"] {
 .sel {
   user-select: all;
   word-break: break-all;
-}
-
-/* Overview: a finished request lingers (lib/linger.ts), then fades. */
-.fade-in {
-  opacity: 1;
-  transition: opacity 0.3s;
-}
-.fade-out {
-  opacity: 0;
-  transition: opacity 1s;
 }
 
 /* Overview: the page fills the panel and only Activity scrolls; room for a few rows whatever the
