@@ -16,13 +16,16 @@ pub const OPENAI_PORT: u16 = 7844;
 pub const OPENAI_TASKS: &[TaskId] = &[TaskId::TextChat, TaskId::TextCode, TaskId::TextReason, TaskId::VisionRead];
 
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z0-9][a-z0-9-]{0,31}$").expect("a valid pattern"));
+static SECRET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-f0-9-]{24,}$").expect("a valid pattern"));
 static BEARER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^Bearer\s+").expect("a valid pattern"));
 
 /// Who asks: the API key, when it is an app name ("my-agent"); else "openai". aipro is local: the
 /// key names, it does not guard. `auth`: the Authorization header.
 pub fn who_of(auth: Option<&str>) -> String {
     let key = auth.map(|a| BEARER.replace(a, "").trim().to_string()).unwrap_or_default();
-    if NAME.is_match(&key) { key } else { "openai".into() }
+    // a real key sent by habit is a secret, not a name: it would be stored and shown
+    let secret = key.starts_with("sk-") || SECRET.is_match(&key);
+    if NAME.is_match(&key) && !secret { key } else { "openai".into() }
 }
 
 /// One OpenAI message → aipro's: "developer" is "system", an unknown role "user"; text parts join
@@ -146,18 +149,18 @@ pub struct Choice {
     pub index: u64,
     /// `{ role: "assistant", content, tool_calls? }`.
     pub message: Msg,
-    /// "stop" · "tool_calls".
+    /// "stop" · "tool_calls" · "length".
     pub finish_reason: &'static str,
 }
 
-/// A whole answer → OpenAI's chat.completion.
-pub fn completion_of(r: &Done, now: u64) -> Completion {
+/// A whole answer → OpenAI's chat.completion; `cut`: it stopped at its token limit.
+pub fn completion_of(r: &Done, now: u64, cut: bool) -> Completion {
     let empty = json!("");
     let ToolReply { text, tool_calls } = reply_of(match &r.output {
         Output::Value { value } => value,
         Output::Files { .. } => &empty,
     });
-    let finish_reason = if tool_calls.is_empty() { "stop" } else { "tool_calls" };
+    let finish_reason = finish_of(cut, !tool_calls.is_empty());
     let message = Msg {
         role: Role::Assistant,
         content: text,
@@ -172,6 +175,15 @@ pub fn completion_of(r: &Done, now: u64) -> Completion {
         model: r.served.model.clone(),
         choices: vec![Choice { index: 0, message, finish_reason }],
         usage: None,
+    }
+}
+
+/// OpenAI's `finish_reason`: a cut answer says so even with tool calls (their JSON may be cut).
+pub fn finish_of(cut: bool, tools: bool) -> &'static str {
+    match (cut, tools) {
+        (true, _) => "length",
+        (_, true) => "tool_calls",
+        _ => "stop",
     }
 }
 

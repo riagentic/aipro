@@ -608,6 +608,8 @@ pub enum Chunk {
         prompt: u64,
         completion: u64,
     },
+    /// The answer stopped at its token limit, unfinished (OpenAI's `finish_reason: "length"`).
+    Length,
 }
 
 impl Chunk {

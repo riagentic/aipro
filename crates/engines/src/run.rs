@@ -178,6 +178,9 @@ async fn stream(ctx: &RunCtx, mut body: Map<String, Value>) -> Result<Value, Str
             if !j["choices"][0]["finish_reason"].is_null() {
                 done = true;
             }
+            if j["choices"][0]["finish_reason"] == "length" {
+                (ctx.chunk)(Chunk::Length);
+            }
             let d = &j["choices"][0]["delta"];
             let some = |k: &str| d[k].as_str().is_some_and(|s| !s.is_empty());
             if some("content") || some("reasoning_content") || some("reasoning") {

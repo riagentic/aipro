@@ -138,6 +138,9 @@ fn openai_openais_chat_to_aipros_ask_and_back() {
     assert_eq!(who_of(Some("Bearer my-agent")), "my-agent");
     assert_eq!(who_of(Some("Bearer sk-NOT A NAME")), "openai");
     assert_eq!(who_of(None), "openai");
+    // a real key, sent by habit: never kept as a name
+    assert_eq!(who_of(Some("Bearer 0123456789abcdef0123456789abcdef")), "openai");
+    assert_eq!(who_of(Some("Bearer sk-abc123")), "openai");
     let (need, r) = ask_of(
         &json!({
             "model": "gpt-4o",

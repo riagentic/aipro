@@ -17,8 +17,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aipro_contract::{Chunk, Input, ModelInfo, ModelState, Need, Output, Reply, Request, Response, Task, TaskId, V1};
 use aipro_media::media_catalog::KOKORO_VOICES;
 use aipro_sched::openai::{
-    Completion, OPENAI_PORT, OPENAI_TASKS, ask_of, completion_of, error_of, reply_of, sse_of, tool_delta, usage_of,
-    usage_sse, who_of,
+    Completion, OPENAI_PORT, OPENAI_TASKS, ask_of, completion_of, error_of, finish_of, reply_of, sse_of, tool_delta,
+    usage_of, usage_sse, who_of,
 };
 use http_body_util::{BodyExt, Either, Full};
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -212,6 +212,8 @@ struct Stream {
     started: AtomicBool,
     /// Tool calls went out piece by piece: the end does not send them again.
     tools_sent: AtomicBool,
+    /// It stopped at its token limit.
+    cut: AtomicBool,
     /// `stream_options.include_usage`: the last line says the tokens.
     wants_usage: bool,
     usage: Mutex<Option<(u64, u64)>>,
@@ -247,6 +249,7 @@ impl Stream {
             Chunk::Usage { prompt, completion } => {
                 *self.usage.lock().unwrap_or_else(|e| e.into_inner()) = Some((prompt, completion));
             }
+            Chunk::Length => self.cut.store(true, Ordering::Relaxed),
             // An SSE comment: clients skip it, and the line keeps the connection alive however long
             // the queue is.
             Chunk::Progress(p) => {
@@ -275,7 +278,7 @@ impl Stream {
                         .collect();
                     self.sse(json!({ "tool_calls": calls }), None);
                 }
-                self.sse(json!({}), Some(if calls.is_empty() { "stop" } else { "tool_calls" }));
+                self.sse(json!({}), Some(finish_of(self.cut.load(Ordering::Relaxed), !calls.is_empty())));
                 let usage = *self.usage.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some((prompt, completion)) = usage.filter(|_| self.wants_usage) {
                     self.put(usage_sse(&self.id, &self.model, now_ms(), prompt, completion));
@@ -334,18 +337,21 @@ async fn chat(app: &App, req: hyper::Request<Incoming>) -> Result<Res, String> {
     if !truthy(body.get("stream")) {
         // progress is for streams; the tokens it took go in the answer
         let usage = Arc::new(Mutex::new(None));
-        let u = usage.clone();
-        let chunk = move |c: Chunk| {
-            if let Chunk::Usage { prompt, completion } = c {
+        let cut = Arc::new(AtomicBool::new(false));
+        let (u, l) = (usage.clone(), cut.clone());
+        let chunk = move |c: Chunk| match c {
+            Chunk::Usage { prompt, completion } => {
                 *u.lock().unwrap_or_else(|e| e.into_inner()) = Some(usage_of(prompt, completion));
             }
+            Chunk::Length => l.store(true, Ordering::Relaxed),
+            _ => {}
         };
         let r = app.broker.ask(who, need, ask, Box::new(chunk)).await;
         hang.done();
         return Ok(match r? {
             Reply::Ok(d) => {
                 let usage = usage.lock().unwrap_or_else(|e| e.into_inner()).take();
-                json_res(200, &Completion { usage, ..completion_of(&d, now_ms()) })
+                json_res(200, &Completion { usage, ..completion_of(&d, now_ms(), cut.load(Ordering::Relaxed)) })
             }
             Reply::Declined(d) => fail(d.kind.as_str(), &d.reason),
         });
@@ -359,6 +365,7 @@ async fn chat(app: &App, req: hyper::Request<Incoming>) -> Result<Res, String> {
         model,
         started: AtomicBool::new(false),
         tools_sent: AtomicBool::new(false),
+        cut: AtomicBool::new(false),
         wants_usage,
         usage: Mutex::new(None),
     });
@@ -704,6 +711,11 @@ mod tests {
                             json!({ "id": "c1", "type": "function", "function": { "name": "f", "arguments": "{}" } });
                         Ok(value(json!({ "text": "ok", "tool_calls": [call] })))
                     }
+                    "long" => {
+                        chunk(Chunk::Delta { text: "Hel".into() });
+                        chunk(Chunk::Length);
+                        Ok(value(json!("Hel")))
+                    }
                     "refuse" => Ok(refused("busy", "no room")),
                     "boom" => Err("broker gone".into()),
                     "hang" => {
@@ -776,6 +788,10 @@ mod tests {
         let v: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(v["choices"][0]["finish_reason"], "tool_calls");
         assert_eq!(v["choices"][0]["message"]["tool_calls"][0]["function"]["name"], "f");
+        let (_, b) = post(&h, "/v1/chat/completions", chat_body("long", false)).await;
+        assert_eq!(serde_json::from_str::<Value>(&b).unwrap()["choices"][0]["finish_reason"], "length");
+        let (_, b) = post(&h, "/v1/chat/completions", chat_body("long", true)).await;
+        assert!(b.contains(r#""finish_reason":"length""#) && !b.contains(r#""finish_reason":"stop""#), "{b}");
         let err = |m: &str, t: &str| json!({ "error": { "message": m, "type": t } }).to_string();
         assert_eq!(post(&h, "/v1/chat/completions", chat_body("refuse", false)).await, (503, err("no room", "busy")));
         assert_eq!(
