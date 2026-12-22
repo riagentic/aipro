@@ -464,9 +464,10 @@ pub fn parse_pid_file(rec: &str) -> (u32, &str) {
 }
 
 /// Whether `pid`'s command line (`/proc/<pid>/cmdline`, NULs as spaces)
-/// still runs `cmd`.
+/// still runs `cmd`: a whole argument or its file name ("uv" is not `uvicorn`).
 pub fn is_ours(pid: u32, cmd: &str, cmdline: &str) -> bool {
-    pid > 1 && !cmd.is_empty() && cmdline.contains(cmd)
+    let line = format!(" {cmdline} ");
+    pid > 1 && !cmd.is_empty() && [' ', '/'].iter().any(|c| line.contains(&format!("{c}{cmd} ")))
 }
 
 /// `/proc/<pid>/cmdline`, NULs as spaces ("" when gone or a zombie).
@@ -495,7 +496,7 @@ async fn reap_record(file: &Path, rec: &str) -> bool {
         let p = pid as libc::pid_t;
         // SAFETY: plain syscalls on a process verified above to run `cmd`.
         let target = if unsafe { libc::getpgid(p) } == p { -p } else { p };
-        let gone = || !cmdline(pid).contains(cmd);
+        let gone = || !is_ours(pid, cmd, &cmdline(pid));
         unsafe { libc::kill(target, libc::SIGTERM) };
         for _ in 0..50 {
             if gone() {
@@ -648,6 +649,9 @@ mod tests {
         assert!(is_ours(123, "/opt/llama-server", &line));
         assert!(!is_ours(123, "/opt/other", &line));
         assert!(!is_ours(123, "", &line));
+        assert!(is_ours(123, "uv", "/x/bin/uv pip install") && is_ours(123, "uv", "nice -n 19 uv venv"));
+        assert!(!is_ours(123, "uv", "python /x/uvicorn app"), "a reused pid");
+        assert!(!is_ours(123, "git", "node /home/x/github/a.js"), "a reused pid");
         assert!(!is_ours(1, "/opt/llama-server", &line));
     }
 

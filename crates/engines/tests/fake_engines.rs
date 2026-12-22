@@ -411,7 +411,12 @@ async fn a_dead_server_leaves_nothing(m: &Machine) {
     assert!(ask(m, "die-b", &[]).await.0.is_ok());
     let pid = m.calls_of("die-b.gguf")[0]["pid"].clone();
     wait_dead(&pid).await;
-    assert!(!loaded().await.contains(&"llama/die-b".into()), "a dead server is loaded");
+    // its /proc entry goes a moment before aipro hears of its end
+    let t = Instant::now();
+    while loaded().await.contains(&"llama/die-b".into()) {
+        assert!(t.elapsed() < Duration::from_secs(5), "a dead server is loaded");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     LLAMA.stop().await;
     assert!(loaded().await.is_empty());
     assert!(m.calls_of("die-b.gguf").iter().all(|c| !alive(&c["pid"])));

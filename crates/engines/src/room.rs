@@ -350,6 +350,9 @@ async fn place(
             }
             Step::Free(i) => {
                 let h = &idle[i];
+                if pool.in_use().contains(&h.id) {
+                    continue; // asked for while the cards were read
+                }
                 say(&format!("freeing {} to make room", h.id));
                 unload_why(&h.id, &format!("to make room: {} needed", gb(need_b)));
                 free(h).await?;

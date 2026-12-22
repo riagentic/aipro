@@ -45,7 +45,7 @@ use serde_json::Value;
 
 use crate::acquire::entries;
 use crate::cublas::{cublas13, lib_path};
-use crate::download::{download, downloading, fetch_entry, untar};
+use crate::download::{download, downloading, fetch_entry, sha256_file, untar};
 use crate::engines::Engine;
 use crate::events::event;
 use crate::fitq_engine::{disk_ok, fitq_full, full_bin, remember_disk_bad};
@@ -481,7 +481,12 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
     if names.is_empty() {
         return Err(format!("llama.cpp {tag} has no build for this machine"));
     }
-    let dir = engine_dir().join("bin").join(tag);
+    // the folder names the build's kind (`kind_of`): the archive's own folders do not
+    let kind = format!("{:?}", kind_of(&names[0])).to_lowercase();
+    let dir = engine_dir().join("bin").join(format!("{tag}-{kind}"));
+    // unpacked aside, put in place whole: an install cut short is never taken for one
+    let new = engine_dir().join("dl").join(format!("{tag}-{kind}"));
+    let _ = tokio::fs::remove_dir_all(&new).await;
     let picked: Vec<&Value> = names.iter().filter_map(|n| all.iter().find(|a| a["name"] == n.as_str())).collect();
     let total: u64 = picked.iter().map(|a| a["size"].as_u64().unwrap_or(0)).sum();
     let mut done = 0;
@@ -495,9 +500,21 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
         };
         download(a["browser_download_url"].as_str().unwrap_or(""), &tgz, &got).await?;
         done += a["size"].as_u64().unwrap_or(0);
-        untar(&tgz, &dir).await?;
+        if let Some(want) = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")) {
+            let file = tgz.clone();
+            let sum = tokio::task::spawn_blocking(move || sha256_file(&file)).await.map_err(|e| e.to_string())?;
+            if sum.map_err(|e| format!("{}: {e}", tgz.display()))? != want {
+                let _ = tokio::fs::remove_file(&tgz).await;
+                return Err(format!("{name}: not the file GitHub lists (SHA-256 differs)"));
+            }
+        }
+        untar(&tgz, &new).await?;
         tokio::fs::remove_file(&tgz).await.map_err(|e| format!("{}: {e}", tgz.display()))?;
     }
+    let e = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let _ = tokio::fs::remove_dir_all(&dir).await; // one that does not run, else it was used
+    tokio::fs::create_dir_all(engine_dir().join("bin")).await.map_err(e)?;
+    tokio::fs::rename(&new, &dir).await.map_err(e)?;
     let b = find_bin().await.ok_or_else(|| format!("llama.cpp {tag} installed but llama-server does not run here"))?;
     choose(Some(b.clone()));
     Ok(b)
@@ -562,6 +579,9 @@ fn need(size_b: u64) -> u64 {
 
 // ── layout: what the planner reads from the file ──────────────────────
 
+/// More than any header: a broken file asks for all of itself, 100 GB into RAM.
+const HEAD_MAX_B: u64 = 512 << 20;
+
 /// A GGUF header, read in growing chunks (a big vocabulary is MBs).
 fn head_of(path: &Path) -> Result<GgufHead, String> {
     use std::io::Read as _;
@@ -572,7 +592,7 @@ fn head_of(path: &Path) -> Result<GgufHead, String> {
         let mut buf = vec![];
         std::fs::File::open(path).map_err(e)?.take(n.min(size)).read_to_end(&mut buf).map_err(e)?;
         match parse_gguf(&buf, size) {
-            Err(GgufError::Short) if n < size => n *= 4,
+            Err(GgufError::Short) if n < size && n < HEAD_MAX_B => n *= 4,
             r => return r.map_err(|e| e.to_string()),
         }
     }
@@ -709,7 +729,7 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
         return Ok(s.clone()); // the load before this one's finished it
     }
     let pool = pool()?;
-    let l = if load.b.kind == Kind::Cuda && !is_pack(&load.g.path) { layout_for(&load.g).await } else { None };
+    let l = if is_pack(&load.g.path) { None } else { layout_for(&load.g).await };
     let base = ctx_for(&id, &load.g.path).min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
     let r = runner_of(load.b.kind, &load.g.path, &pool.caps()).await;
     // The ladder's memory is llama.cpp's: Strata and Basalt place and size themselves, so a context
@@ -751,7 +771,10 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
             say(Progress::new("load", Some(-1.0), Some(note.into())));
             continue;
         }
-        let next = fault.filter(|_| l.is_some() && tries < MAX_TRIES).and_then(|f| next_fit(f, fit));
+        let next = fault
+            // only the planner (CUDA) can move weights off the cards
+            .filter(|f| l.is_some() && tries < MAX_TRIES && (load.b.kind == Kind::Cuda || *f == Fault::Context))
+            .and_then(|f| next_fit(f, fit));
         let Some(next) = next else {
             event(&id, EvKind::Failed, &plain(&err));
             return Err(err);
@@ -783,7 +806,9 @@ async fn try_start(
     let mut loading = Loading { id: id.clone(), srv: None, armed: true };
     // the vision adapter and the drafter: on the first GPU
     let adapter_b = size_of(g.mmproj.as_deref()).await + size_of(g.draft.as_deref()).await;
-    let room = if b.kind == Kind::Cuda { Some(make_room(load, r, l, fit, adapter_b).await?) } else { None };
+    // Basalt and TensorFold bring their own CUDA, whatever llama.cpp was built for.
+    let placed = b.kind == Kind::Cuda || matches!(r, Runner::Basalt(_) | Runner::Fitq);
+    let room = if placed { Some(make_room(load, r, l, fit, adapter_b).await?) } else { None };
     let (room, turn): (Option<Room>, Option<Turn>) = room.map_or((None, None), |(r, t)| (Some(r), Some(t)));
     let p = room.as_ref().and_then(|r| r.plan.clone());
     let cuda: Vec<&str> = room.iter().flat_map(|r| r.cuda.iter().map(String::as_str)).collect();
@@ -999,7 +1024,7 @@ async fn spawn(
             }
             let (ctx, lines) = fitq_run(plan, fit.ctx, g.sees);
             // its image tower needs cuBLASLt 13: without it, text only (the room stays kept)
-            let libs = match g.sees.then_some(cublas13().await) {
+            let libs = match if g.sees { Some(cublas13().await) } else { None } {
                 Some(Ok(dir)) => Some(lib_path(&dir, std::env::var("LD_LIBRARY_PATH").ok().as_deref())),
                 Some(Err(e)) => {
                     event(&model_id(g), EvKind::Failed, &format!("images off: {e}"));

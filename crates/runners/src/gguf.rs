@@ -181,6 +181,9 @@ static LAYER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^blk\.([0-9]+)\.")
 /// `ffn_{up,down,gate,gate_up}_exps` — routed only, not `_shexp`.
 static EXPERTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"_exps(?-u:\b)").unwrap());
 
+/// Far past any model: a broken file's count would ask for more memory than there is.
+const MAX_LAYERS: usize = 10_000;
+
 /// One model's layout from its header(s) — every shard of a split model.
 pub fn layout_of(heads: &[GgufHead]) -> Layout {
     let kv: BTreeMap<&str, &Value> = heads.iter().flat_map(|h| &h.kv).map(|(k, v)| (k.as_str(), v)).collect();
@@ -201,7 +204,7 @@ pub fn layout_of(heads: &[GgufHead]) -> Layout {
         Some(Value::Num(x)) => *x,
         _ => d,
     };
-    let n_layer = n("block_count", 0.0) as usize;
+    let n_layer = (n("block_count", 0.0) as usize).min(MAX_LAYERS);
     let mut layer_b = vec![0; n_layer];
     let mut expert_b = vec![0; n_layer];
     let mut out_b = 0;
@@ -409,5 +412,15 @@ pub(crate) mod tests {
         assert_eq!(p.window, [64, 0, 64, 0]);
         // Qwen3-Next: only every 4th layer has a KV cache
         assert_eq!(kv(vec![("0.full_attention_interval", V::N(4))]).kv_tok_b, [0, 0, 0, 16]);
+    }
+
+    /// A broken file's layer count is not an allocation of that size (it would end aipro).
+    #[test]
+    fn a_broken_layer_count_is_bounded() {
+        let kv = [("block_count", V::N(u32::MAX))];
+        let (buf, size) = gguf(&kv, &[]);
+        let mut head = parse_gguf(&buf, size).unwrap();
+        head.kv = BTreeMap::from([(".block_count".into(), Value::Num(1e15))]);
+        assert_eq!(layout_of(&[head]).n_layer, MAX_LAYERS);
     }
 }
