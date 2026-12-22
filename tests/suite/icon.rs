@@ -1,4 +1,4 @@
-//! The busy icon (its own test binary: the icon's state is the process's).
+//! The busy icon (the icon's state is the process's: nothing else here changes it).
 //! While a request runs, the icon's gear turns on the window's and the tray's;
 //! the tray's tooltip says what runs, what waits and what is in memory. It
 //! follows the broker (window shown or not); off only at the 5 s look.

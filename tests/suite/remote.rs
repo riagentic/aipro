@@ -1,28 +1,28 @@
 //! The remote cell's refresh: the door must not keep serving when other machines are not
-//! allowed. Its own test binary, so `AIPRO_HOME` is this test's alone (never `~/.aipro`).
-use std::path::PathBuf;
-
+//! allowed. It holds the process (`exclusive`): the door's command is process-wide, and aipro's
+//! home (never `~/.aipro`) is cleared with it.
 use aio::serde_json::json;
 use aio::testing::TestCells;
 use aipro::remote::{Remote, RemoteCalls};
 
-/// aipro's home for this test, removed with it.
-struct Home(PathBuf);
+/// The process, this test's alone; aipro's home cleared when it ends.
+struct Home {
+    _x: std::sync::MutexGuard<'static, ()>,
+}
 
 impl Home {
     fn new() -> Self {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("remote-home-{}", std::process::id()));
-        _ = std::fs::remove_dir_all(&dir);
-        // SAFETY: set before anything reads aipro's paths, in a test binary of its own.
-        unsafe { std::env::set_var("AIPRO_HOME", &dir) };
-        Self(dir)
+        let x = aio::testing::exclusive();
+        crate::sandbox();
+        _ = std::fs::remove_dir_all(aipro_io::paths::home());
+        Self { _x: x }
     }
 }
 
 impl Drop for Home {
     fn drop(&mut self) {
         // A door left up is ended with this process (its parent dies: PDEATHSIG).
-        _ = std::fs::remove_dir_all(&self.0);
+        _ = std::fs::remove_dir_all(aipro_io::paths::home());
     }
 }
 

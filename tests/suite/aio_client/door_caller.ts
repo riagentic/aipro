@@ -1,5 +1,5 @@
 // Apps on another machine (aio, from a copy named by `AIO_DENO_SRC`) using aipro through its door:
-// aio's own `peer("https://<host>:<port>", { token })`, as remote apps do. Run by tests/door.rs
+// aio's own `peer("https://<host>:<port>", { token })`, as remote apps do. Run by tests/suite/door.rs
 // (`deno run <copy of this> <aio src> <door url> <key a> <key b> <shared key> <out>`, DENO_CERT =
 // the door's root); each step it saw is a JSON line in <out>. Key a is `a@test`'s, key b `b@test`'s (revoked
 // once this says "linked"); its first link closes once <out>.go is there. <cert> is that root.

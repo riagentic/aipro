@@ -1,7 +1,7 @@
 //! aio apps calling aipro with aio's own `peer("aipro")`, with no change to them: aipro booted as
 //! the app boots it (its three cells on aio's local socket, callers proven as themselves) in a
 //! child process (this binary's `aipro_app`) on a world of its own, a stand-in engine behind it;
-//! the aio app is `tests/aio_client/caller.ts`, a JSON line in a file for each step it saw. Run
+//! the aio app is `tests/suite/aio_client/caller.ts`, a JSON line in a file for each step it saw. Run
 //! when `AIO_DENO_SRC` names a copy of aio's `src` and `deno` is on PATH, else it says it skipped.
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -211,7 +211,7 @@ struct App(Child);
 impl App {
     fn start(root: &Path) -> Self {
         let mut c = world(&mut Command::new(std::env::current_exe().unwrap()), root)
-            .args(["--exact", "aipro_app", "--nocapture", "--test-threads=1"])
+            .args(["--exact", "compat::aipro_app", "--nocapture", "--test-threads=1"])
             .env("AIPRO_TEST_SERVE", root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

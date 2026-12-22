@@ -1,9 +1,9 @@
 //! The panel, headless (aio's tests/ui.test.tsx): each tab from a seeded state,
 //! the tabs' navigation, and that each action calls its cell's method: its
 //! answer shows as the cell's new state, or as the method's refusal.
+//! Each test holds the process (`exclusive`): aipro's home is shared with tests that clear it.
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 
 use aio::serde_json::to_value;
 use aio::testing::{Mount, TestUi, seeded_source};
@@ -97,19 +97,9 @@ fn req(id: &str, app: &str, status: Status, note: &str) -> Req {
     }
 }
 
-/// aipro's home for this test binary: what an action writes (the remote apps' keys) lands
-/// here, never in the user's.
-fn sandbox() {
-    static ONCE: Once = Once::new();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("ui-home-{}", std::process::id()));
-    // SAFETY: set once, before any test reads aipro's paths.
-    ONCE.call_once(|| unsafe { std::env::set_var("AIPRO_HOME", &dir) });
-    assert_eq!(aipro_io::paths::home(), dir, "aipro's home is the test's");
-}
-
 /// The panel on these cells' states.
 fn mount(p: Pool, b: Broker, r: Remote) -> TestUi {
-    sandbox();
+    crate::sandbox();
     let (p, b, r) = (to_value(p).unwrap(), to_value(b).unwrap(), to_value(r).unwrap());
     Mount::default()
         .before(move || {
@@ -154,6 +144,7 @@ fn remote_now(ui: &mut TestUi) -> Arc<Remote> {
 
 #[test]
 fn overview_then_tasks_use_a_model_and_back_to_auto() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     ui.until_contains("css=.rail", "VRAM · all GPUs");
     assert!(ui.present("load"), "load chart behind the numbers");
@@ -176,6 +167,7 @@ fn overview_then_tasks_use_a_model_and_back_to_auto() {
 
 #[test]
 fn tasks_fold_cloud_and_on_disk_models_behind_one_row() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     ui.click("tab-tasks");
     assert!(ui.text("css=.main .pg-sub").ends_with("tasks can run on this machine. Apps ask for a task or a model."));
@@ -188,6 +180,7 @@ fn tasks_fold_cloud_and_on_disk_models_behind_one_row() {
 
 #[test]
 fn default_models_choose_one_per_task_then_back_to_recommended() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     ui.click("tab-default models");
     ui.until_contains("css=.main", "Recommended — ");
@@ -209,6 +202,7 @@ fn default_models_choose_one_per_task_then_back_to_recommended() {
 
 #[test]
 fn requests_list_refusals_and_the_filter_shows_only_them() {
+    let _x = aio::testing::exclusive();
     let now = epoch_ms();
     let b = Broker {
         apps: BTreeMap::from([app("app-x", now, now)]),
@@ -230,6 +224,7 @@ fn requests_list_refusals_and_the_filter_shows_only_them() {
 
 #[test]
 fn requests_reorder_cancel_and_clear_call_the_broker() {
+    let _x = aio::testing::exclusive();
     let b = Broker {
         reqs: vec![req("q1", "app-a", Status::Queued, ""), req("q2", "app-b", Status::Queued, "")],
         ..Broker::default()
@@ -256,6 +251,7 @@ fn requests_reorder_cancel_and_clear_call_the_broker() {
 
 #[test]
 fn settings_gpu_reserve_defaults_to_4_gb_on_a_display_gpu() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     ui.click("tab-settings");
     ui.until_contains("css=.main", "GPU memory kept free");
@@ -271,6 +267,7 @@ fn settings_gpu_reserve_defaults_to_4_gb_on_a_display_gpu() {
 
 #[test]
 fn the_right_bar_shows_speeds_and_each_gpus_memory_on_every_tab() {
+    let _x = aio::testing::exclusive();
     let mut running = req("r1", "opencode", Status::Active, "");
     (running.task, running.phase, running.rate, running.unit) =
         (Some(Task::Id(TaskId::TextCode)), "generate".into(), 42.4, "tok/s".into());
@@ -292,6 +289,7 @@ fn the_right_bar_shows_speeds_and_each_gpus_memory_on_every_tab() {
 
 #[test]
 fn activity_merges_model_events_and_finished_requests_and_clears() {
+    let _x = aio::testing::exclusive();
     let mut p = seed_pool();
     let ev = |at, text: &str| aipro_pick::events::Ev {
         at,
@@ -313,6 +311,7 @@ fn activity_merges_model_events_and_finished_requests_and_clears() {
 
 #[test]
 fn every_tab_renders() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     for (tab, title, text) in [
         ("tab-overview", "Overview", "Activity"),
@@ -335,6 +334,7 @@ fn every_tab_renders() {
 
 #[test]
 fn hardware_says_models_load_on_a_card_without_a_monitor() {
+    let _x = aio::testing::exclusive();
     let mut p = seed_pool();
     let mut second = p.hw.gpus[0].clone();
     second.id = "nvidia:1".into();
@@ -361,6 +361,7 @@ fn hardware_says_models_load_on_a_card_without_a_monitor() {
 
 #[test]
 fn apps_reorder_pause_and_solo_call_the_broker() {
+    let _x = aio::testing::exclusive();
     let now = epoch_ms();
     let b = Broker { apps: BTreeMap::from([app("app-a", 1, now), app("app-b", 2, now)]), ..Broker::default() };
     let mut ui = mount(seed_pool(), b, Remote::default());
@@ -428,6 +429,7 @@ fn lease(id: &str, app: &str, m: &Model, task: Cap) -> Lease {
 
 #[test]
 fn apps_a_pipeline_is_one_held_set_and_its_models_say_who_holds_them() {
+    let _x = aio::testing::exclusive();
     let mut whisper = Model::new("ggml-large-v3-turbo", RuntimeId::Whisper, true);
     (whisper.id, whisper.tasks, whisper.size_b, whisper.need_b, whisper.loaded) =
         ("whisper/ggml-large-v3-turbo".into(), vec![Cap::Transcribe], 1_500_000_000, Some(3 * GB), true);
@@ -461,6 +463,7 @@ fn apps_a_pipeline_is_one_held_set_and_its_models_say_who_holds_them() {
 
 #[test]
 fn models_downloads_listed_apart_with_progress_and_cancel_own_models_deletable() {
+    let _x = aio::testing::exclusive();
     let mut get = model("get:1b", 1.0);
     (get.id, get.download_b) = ("llama/get-1b".into(), Some(GB));
     let mut mine = model("mine:1b", 1.0);
@@ -491,6 +494,7 @@ fn models_downloads_listed_apart_with_progress_and_cancel_own_models_deletable()
 
 #[test]
 fn engines_start_stop_and_show_their_log() {
+    let _x = aio::testing::exclusive();
     let engine = |id: &str, state| EngineInfo {
         id: id.into(),
         name: id.to_uppercase(),
@@ -520,6 +524,7 @@ fn engines_start_stop_and_show_their_log() {
 
 #[test]
 fn settings_apps_on_other_machines_address_keys_revoke() {
+    let _x = aio::testing::exclusive();
     let r = Remote {
         allowed: true,
         port: 7843,
@@ -556,6 +561,7 @@ fn settings_apps_on_other_machines_address_keys_revoke() {
 
 #[test]
 fn the_sidebar_and_overview_say_what_runs() {
+    let _x = aio::testing::exclusive();
     let mut p = seed_pool();
     p.models[1].loaded = true;
     let mut running = req("a1", "app-a", Status::Active, "");
@@ -600,6 +606,7 @@ fn marked(ui: &mut TestUi, handle: &str) -> bool {
 
 #[test]
 fn a_probe_redraws_values_but_keeps_the_controls() {
+    let _x = aio::testing::exclusive();
     let mut ui = panel(seed_pool());
     ui.click("tab-settings");
     mark(&mut ui, "reserve:nvidia:0");
@@ -636,6 +643,7 @@ fn cost(tree: &[aio::testing::MountedComponent], name: &str) -> u32 {
 
 #[test]
 fn a_request_change_costs_the_readers_of_requests_alone() {
+    let _x = aio::testing::exclusive();
     let mut r = req("a1", "app-a", Status::Active, "");
     (r.end, r.pct) = (0, 0.2);
     let b = |r: &Req| to_value(Broker { reqs: vec![r.clone()], ..Broker::default() }).unwrap();

@@ -1,5 +1,5 @@
 // An aio app (from a copy of aio named by `AIO_DENO_SRC`) calling aipro with aio's own `peer()`,
-// as the apps that use aipro do. Run by tests/compat.rs (`deno run <copy of this> <aio src>
+// as the apps that use aipro do. Run by tests/suite/compat.rs (`deno run <copy of this> <aio src>
 // <app id> <out>`, beside an empty App.tsx); each step it saw is a JSON line in <out>.
 const [src, appId, out] = Deno.args;
 const root = src.replaceAll("\\", "/").replace(/^(?!\/)/, "/");

@@ -4,8 +4,7 @@
 //! words and runs as long as a request's `params.ms` says. aio's tests/sim.test.ts asks the rules
 //! never to lose to plain FIFO; the pure rules are simulated in crates/sched/tests/sim.rs, these
 //! run them through the cell, its queue and its parallel calls.
-use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, Once};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use aio::Handle;
@@ -169,15 +168,6 @@ fn hw() -> Hw {
     Hw { gpus: vec![gpu], ram_total_b: 64 * gb, ram_used_b: 16 * gb, cpu: "cpu".into(), cores: 16, cpu_load: 5.0 }
 }
 
-/// aipro's home for this test binary, never the user's.
-fn sandbox() {
-    static ONCE: Once = Once::new();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-home-{}", std::process::id()));
-    // SAFETY: set once, before any test reads aipro's paths.
-    ONCE.call_once(|| unsafe { std::env::set_var("AIPRO_HOME", &dir) });
-    assert_eq!(aipro_io::paths::home(), dir, "aipro's home is the test's");
-}
-
 struct World {
     broker: Handle<Broker>,
     _x: MutexGuard<'static, ()>,
@@ -192,7 +182,7 @@ impl Drop for World {
 /// The cells wired as the app wires them, with these models; the stand-in holding `loaded`.
 fn world(models: Vec<Model>) -> World {
     let x = aio::testing::exclusive();
-    sandbox();
+    crate::sandbox();
     aipro::world::register(&STAND);
     *fake() = Fake { loaded: models.iter().find(|m| m.loaded).map(|m| m.id.clone()), ..Fake::default() };
     let (pool, broker) = (Handle::<Pool>::memory(), Handle::<Broker>::memory());

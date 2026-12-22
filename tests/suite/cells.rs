@@ -2,8 +2,7 @@
 //! choices, the broker's leases, requests, queue and pipelines, and who may call what. Each test
 //! owns the process (`exclusive`): the cells meet through process-wide links, and aipro's home is
 //! the test's own.
-use std::path::PathBuf;
-use std::sync::{Arc, Once};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aio::Handle;
@@ -23,15 +22,6 @@ use aipro_runners::hw::{Gpu, Hw};
 use serde::de::DeserializeOwned;
 
 const GB: u64 = 1_000_000_000;
-
-/// aipro's home for this test binary, never the user's.
-fn sandbox() {
-    static ONCE: Once = Once::new();
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cells-home-{}", std::process::id()));
-    // SAFETY: set once, before any test reads aipro's paths.
-    ONCE.call_once(|| unsafe { std::env::set_var("AIPRO_HOME", &dir) });
-    assert_eq!(aipro_io::paths::home(), dir, "aipro's home is the test's");
-}
 
 /// tests/_fixtures.ts: a model of Ollama's, its tasks from its name.
 fn model(name: &str, size_gb: f64) -> Model {
@@ -110,7 +100,7 @@ impl Drop for World {
 
 fn world() -> World {
     let x = aio::testing::exclusive();
-    sandbox();
+    crate::sandbox();
     let mut t = TestCells::new();
     let (pool, broker) = (Handle::<Pool>::memory(), t.cell::<Broker>());
     aipro::links::wire(&pool, &broker);

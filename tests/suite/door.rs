@@ -1,7 +1,7 @@
 //! Apps on other machines using aipro through its door: aipro booted as the app boots it (this
 //! binary's `door_aipro`, a stand-in engine behind it), its door opened from the remote cell as
 //! the panel opens it (this binary's `door_app`, run as `aipro --door` is), and a real aio app
-//! (`tests/aio_client/door_caller.ts`) calling `https://127.0.0.1:<port>` with its key. Run when
+//! (`tests/suite/aio_client/door_caller.ts`) calling `https://127.0.0.1:<port>` with its key. Run when
 //! `AIO_DENO_SRC` names a copy of aio's `src` and `deno` is on PATH, else it says it skipped.
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ fn door_aipro() {
     aio::boot::begin(&cfg, "0.0.0-test", &dirs).unwrap();
     let exe = std::env::current_exe().unwrap().display().to_string();
     aipro::door::set_command(
-        [exe.as_str(), "--exact", "door_app", "--nocapture", "--test-threads=1"].map(String::from).into(),
+        [exe.as_str(), "--exact", "door::door_app", "--nocapture", "--test-threads=1"].map(String::from).into(),
     );
     let cells = aipro::boot::boot(&cfg, &dirs).unwrap();
     let aio::Source::Local(b) = &cells.broker else { unreachable!() };
@@ -294,7 +294,7 @@ struct App(Child, Option<ChildStdin>);
 impl App {
     fn start(root: &Path, port: u16) -> Self {
         let mut c = world(&mut Command::new(std::env::current_exe().unwrap()), root)
-            .args(["--exact", "door_aipro", "--nocapture", "--test-threads=1"])
+            .args(["--exact", "door::door_aipro", "--nocapture", "--test-threads=1"])
             .env("AIPRO_TEST_DOOR_SERVE", root)
             .env("AIPRO_TEST_DOOR_PORT", port.to_string())
             .stdin(Stdio::piped())
