@@ -563,6 +563,25 @@ fn a_queued_request_cancelled_leaves_at_its_next_look() {
     assert!(b.state().cancelling.is_empty());
 }
 
+/// Resuming the app does not wake its queue, so the cancel's own look finds nothing in the way: the
+/// request must leave then, not start for nobody.
+#[test]
+fn a_queued_request_cancelled_when_it_could_start_never_starts() {
+    let mut w = seeded();
+    let b = w.broker.clone();
+    lease(end(&mut w.t, b.connect("app-a".into(), need("text"), interactive())).unwrap());
+    b.pause_app("app-a".into(), true).unwrap();
+    let mut q = b.ask("app-a".into(), need("text"), text("q"), None).unwrap();
+    b.pause_app("app-a".into(), false).unwrap();
+    assert_eq!(status(&b, "q"), Some(Status::Queued));
+    assert!(b.cancel("q".into()).unwrap());
+    w.t.settle();
+    let r = q.now().expect("answered").unwrap();
+    assert_eq!(no(&r).map(|x| x.1), Some("cancelled"));
+    let ran = b.state().reqs.iter().find(|r| r.id == "q").map(|r| (r.status, r.ran));
+    assert_eq!(ran, Some((Status::Cancelled, None)), "it never ran");
+}
+
 #[test]
 fn twins_once_aipros_copy_of_an_ollama_model_steps_aside_while_ollama_serves_it() {
     let m = |id: &str, ready: bool, same: Option<&str>| {
@@ -585,6 +604,7 @@ fn past_100_requests_the_oldest_finished_ones_are_trimmed() {
         let g = end(&mut w.t, b.connect("app-a".into(), need("video"), Some(json!("background")))).unwrap();
         assert_eq!(no(&g).map(|x| x.0), Some(DeclineKind::Unsupported));
     }
+    w.t.advance(Duration::from_secs(5)); // the sweep's turn: never in the commit that adds one
     assert_eq!(b.state().reqs.len(), 100);
 }
 
@@ -803,8 +823,11 @@ fn pause_holds_only_a_live_media_request() {
     (other.model, other.status, other.end) = ("ollama/mid:8b".into(), Status::Active, 0);
     let mut over = req("d1", "app-a");
     over.model = "media/x".into();
-    let b = w.t.seeded::<Broker>(json!({ "reqs": [media, other, over] }));
-    for id in ["o1", "d1", "nope"] {
+    let mut waits = req("w1", "app-a");
+    (waits.model, waits.status, waits.end) = ("media/x".into(), Status::Queued, 0);
+    let b = w.t.seeded::<Broker>(json!({ "reqs": [media, other, over, waits] }));
+    assert!(!end(&mut w.t, b.pause_request("w1".into(), false)).unwrap(), "another's job is not its to resume");
+    for id in ["o1", "d1", "w1", "nope"] {
         assert!(!end(&mut w.t, b.pause_request(id.into(), true)).unwrap(), "{id}: nothing to hold");
     }
     // No media job runs on this machine: nothing held; resuming always lets go.

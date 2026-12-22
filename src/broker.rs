@@ -146,9 +146,10 @@ pub(crate) fn live(r: &Req) -> bool {
     LIVE.contains(&r.status)
 }
 
-/// Request `id`, live, on the media engine.
+/// Request `id`, running on the media engine: the engine holds whichever job it runs, so a queued
+/// one would hold another app's.
 fn live_media(r: &Req, id: &str) -> bool {
-    r.id == id && live(r) && r.model.starts_with("media/")
+    r.id == id && r.status == Status::Active && r.model.starts_with("media/")
 }
 
 /// A request still live in the store died with the last process, and its leases, turns and
@@ -415,7 +416,13 @@ async fn act(todo: Option<Todo>, held: Option<Held>, caller: aio::Parts) -> Got 
                 .ok_or_else(|| format!("{} is gone (its runtime stopped?)", s.model))
                 .and_then(|x| runs::start(&s.id, x, caller))
             {
-                Ok(()) => Got::News(runs::next(s.id).await),
+                Ok(()) => {
+                    // cancelled after it was let start and before it did: there was no run to stop
+                    if crate::links::broker().is_some_and(|b| b.state().cancelling.contains(&s.id)) {
+                        runs::cancel(&s.id);
+                    }
+                    Got::News(runs::next(s.id).await)
+                }
                 Err(e) => Got::News(Batch { end: Some(Err(e)), ..Batch::default() }),
             }
         }
@@ -524,20 +531,35 @@ impl Broker {
         a
     }
 
-    /// A request on the list; past [`KEEP`] the oldest finished ones go (their run time stays
-    /// on the load chart).
+    /// A request on the list ([`Broker::trim`] keeps it short).
     /// One id, one request: a finished one under the new one's id makes way for it (`begin`
     /// refuses an id still live).
     fn add(&mut self, r: Req, now: u64) {
         let reused: Vec<Req> = self.reqs.extract_if(.., |x| x.id == r.id && !live(x)).collect();
         self.reqs.push(r);
+        self.charted(&reused, now);
+    }
+
+    /// Past [`KEEP`] the oldest finished requests go. Its own commit, never the one that adds: the
+    /// log compares lists of one length by index, so one in and one out logged all of them anew.
+    fn trim(&mut self, now: u64) {
         let mut over = self.reqs.len().saturating_sub(KEEP);
-        let old = self.reqs.extract_if(.., |x| {
-            let go = over > 0 && !live(x);
-            over -= usize::from(go);
-            go
-        });
-        let gone: Vec<Req> = reused.into_iter().chain(old).collect();
+        if over == 0 {
+            return;
+        }
+        let old: Vec<Req> = self
+            .reqs
+            .extract_if(.., |x| {
+                let go = over > 0 && !live(x);
+                over -= usize::from(go);
+                go
+            })
+            .collect();
+        self.charted(&old, now);
+    }
+
+    /// Requests off the list: their run time stays on the load chart.
+    fn charted(&mut self, gone: &[Req], now: u64) {
         if !gone.is_empty() {
             let load = gone.iter().fold(self.load.clone(), |l, x| add_busy(l, x, now));
             self.load = trim_load(load, now);
@@ -674,7 +696,7 @@ impl Broker {
         };
         let served = served(m, task, l.served.why, &l.served.note);
         if let Some(lacks) = def_of(task).input.and_then(|f| f(&req.input)) {
-            return Err(self.refuse(cx, who, Some(task), model, failed(lacks), start));
+            return Err(self.refuse(cx, who, Some(task), model, declined(DeclineKind::Unsupported, lacks), start));
         }
         let limit = self.max_wait_ms;
         let deadline = start + wait.map_or(limit, |w| w.min(limit));
@@ -746,6 +768,7 @@ impl Broker {
                     match msg.strip_prefix("busy: ").filter(|_| !cancelled) {
                         // The referee found no room: "not now", back in the queue, or busy.
                         Some(why) => {
+                            s.load_at = 0; // its wait is not its load
                             if self.waited.get(&s.model).is_none_or(|w| w != why) {
                                 self.waited.insert(s.model.clone(), why.into());
                                 let (m, w) = (s.model.clone(), why.to_string());
@@ -763,6 +786,10 @@ impl Broker {
                     }
                 }
             }
+        }
+        if self.cancelling.contains(&s.id) {
+            self.finish(s, Status::Cancelled, "cancelled", now);
+            return self.ended(cx, s, Reply::Declined(failed("cancelled")));
         }
         let loaded = self.model(&s.model).is_some_and(|m| m.loaded);
         let boost = self.reqs.iter().find(|r| r.id == s.id).and_then(|r| r.boost);
@@ -1280,6 +1307,7 @@ impl Broker {
             self.told.iter().filter(|id| busy.contains(id.as_str()) || loaded.contains(id.as_str())).cloned().collect();
         self.told = told;
         let now = cx.now() as u64;
+        self.trim(now);
         if self.leases.iter().any(|x| now.saturating_sub(x.beat) > LEASE_TTL_MS) {
             self.leases.retain(|x| now.saturating_sub(x.beat) <= LEASE_TTL_MS);
         }
