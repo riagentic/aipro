@@ -180,7 +180,7 @@ const wav = await broker.run(voice.id, {
 | text.chat | { messages } or { text } — write · fix · reply · summarize · extract | value: string |
 | text.translate | { text, to, from? } | value: string |
 | text.classify | { text, labels } | value: { label \| null, raw } |
-| text.code | { messages } (agentic coding; 64K tokens) | value: string · with params.tools: { text, tool_calls } |
+| text.code | { messages } (agentic coding) | value: string · with params.tools: { text, tool_calls } |
 | text.reason | { messages } (expert questions) | value: string |
 | vision.read | { messages } (images: file paths) or { text, image } | value: string |
 | image.generate | { prompt, negative? } | files: one PNG; meta: { seed, width, height, asked?, notice? } |
@@ -217,10 +217,10 @@ is refused — aipro manages loading.
     tool_calls }`. Run each call, add the assistant turn with its
     `tool_calls` and one `{ role: "tool", tool_call_id, content }` per
     answer, and ask again until `tool_calls` is empty.
-  - Context, prompt and answer together: text.code asks 512K and gets the
-    most its engine takes (TensorFold and Strata 256K, a GGUF its trained
-    window, less when memory runs out); text.reason and a Strata model 64K;
-    a Basalt model its own; another FITQ pack 32K; other text models 16K.
+  - Context, prompt and answer together: the most the model's engine takes
+    (TensorFold and Strata 256K, Basalt the pack's own, a GGUF its trained
+    window, less when memory runs out); the translation and labelling
+    defaults 16K.
     `GET /v1/models` says each row's `context_length` (a task: the model it
     picks now; loaded: what it was started with).
 - audio.music: audio_duration, inference_steps, guidance_scale, seed, use_random_seed, bpm, key_scale, time_signature, vocal_language, thinking, batch_size, shift, use_adg
@@ -298,8 +298,8 @@ Every result (`r.served`) and every lease (`lease.served`):
 | ----------------------------- | ----------------------------------------- | ------------------------------- |
 | `{ ok: true, output, served, ms }` | done                               | use it                          |
 | `{ ok: false, kind: "busy" }`        | its wait ran out (the user's queue limit, or `wait: 0`) | show `reason`; ask again only if the user wants |
-| `{ ok: false, kind: "unsupported" }` | can't here: no model, bad input/params, aipro off | tell the user `reason` |
-| `{ ok: false, kind: "failed" }`      | the model broke mid-run              | show `reason`; retry once        |
+| `{ ok: false, kind: "unsupported" }` | can't here: no model, input missing, aipro off | tell the user `reason` |
+| `{ ok: false, kind: "failed" }`      | the model broke mid-run, or refused a param | show `reason`; retry once        |
 
 `reason` is always a plain sentence for humans.
 
@@ -396,7 +396,8 @@ await (await p.blob(file.blob)).pipeTo((await Deno.create("out.mp3")).writable);
 - On this machine a path is fastest; a blob works from anywhere.
 - Output `blob` is set for remote callers (the door) only — on this machine
   read `path` (move it: it is yours, no second copy is kept).
-- aipro keeps blobs and output files for 24 h — fetch or copy what you keep.
+- aipro keeps blobs for 24 h — fetch what you keep. Output files stay in
+  `~/.aipro/outputs` until you move or delete them.
 
 ## From another machine — the door
 
@@ -418,7 +419,8 @@ const { id } = await (await fetch(`${url}/upload`, { method: "POST", headers: au
 // input: { audio: `blob:${id}` } · output: fetch(`${url}/blob/${file.blob}`, { headers: auth })
 ```
 
-- Same contract and answers as locally; `peer.stream` gives progress too.
+- Same contract and answers as locally, but for pipelines (`open`), which are
+  local only; `peer.stream` gives progress too.
 - `who` must be your key's name; anything else is refused.
 - Revoke a key in Settings: it stops working at once (live connections end).
 - Remote apps appear in the Apps tab as `<app>@<machine>`, ordered like any app.
@@ -455,6 +457,7 @@ hangs up cancels it.
 
 - The API key names the caller in aipro's Apps tab (`my-agent`); it is
   not a password — the address is local.
+- An answer cut at its token limit ends with `finish_reason: "length"`.
 - While a streamed call waits, aipro sends SSE comments (`: queue …`):
   clients skip them, and the connection stays open.
 

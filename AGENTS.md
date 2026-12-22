@@ -9,7 +9,7 @@ from those compiles to the wrong thing or not at all.
 
 One page: how aio-rs works, every verb, adding state, UI and tests, debugging, shipping
 (`ax agent --min` for a small context, `ax agent --list` for its sections). The guide, every
-part with examples: https://github.com/riagentic/aio-rs/blob/v0.8.2/docs/README.md (porting an aio app: https://github.com/riagentic/aio-rs/blob/v0.8.2/docs/migration/README.md).
+part with examples: https://github.com/riagentic/aio-rs/blob/v0.8.3/docs/README.md (porting an aio app: https://github.com/riagentic/aio-rs/blob/v0.8.3/docs/migration/README.md).
 
 ## Rules
 
@@ -38,12 +38,11 @@ part with examples: https://github.com/riagentic/aio-rs/blob/v0.8.2/docs/README.
   module per tab, `src/ui/cells.rs` a client per cell). `app/` is its launcher; `aio.toml` its one config.
 - `ax build aipro` makes its installable app; ax builds into one build folder per machine
   (plain `cargo` builds its own `target/`). A missing tool: `ax setup --check` names it.
-- The same window elsewhere: `ax dev aipro --web` / `ax build aipro --web` (a browser: `src/lib.rs`'s
-  `web`), `ax build aipro --android` (`app/src/lib.rs`).
+- No browser build: `src/lib.rs` has no `web`. `ax build aipro --android` is `app/src/lib.rs`.
 - Styles live in `assets/style.css`, read by `aio::use_css!`: a saved edit shows at once under
   `ax dev`, no compile. Never keep CSS (or anything an edit should change) in `once(..)`: its
   value is made once, so a hot-patched edit never shows (`ax lint` says so).
-- Its aio-rs: aio-rs v0.8.2 (`ax pin` says which and moves it).
+- Its aio-rs: aio-rs v0.8.3 (`ax pin` says which and moves it).
 
 ## aipro: the live service
 
