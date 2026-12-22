@@ -91,6 +91,10 @@ pub async fn acquire(spec: &str, who: &str, fit_b: u64) -> Result<Entry, String>
         .into_iter()
         .find(|x| x.engine == e.engine && (x.id == e.id || (e.snaps.is_some() && x.repo == e.repo)));
     if let Some(known) = known {
+        // two repos may name a file alike: an app must not get the other's model unsaid
+        if known.by.is_some() && !known.repo.eq_ignore_ascii_case(&e.repo) {
+            return Err(format!("{} is here already from {}: aipro keeps one model of a name", known.id, known.repo));
+        }
         return Ok(known);
     }
     if let Some(no) = cant_run(&e, total_b(&e), fit_b) {

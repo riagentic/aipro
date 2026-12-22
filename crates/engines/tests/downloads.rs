@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aipro_engines::download::{download, downloading, drop_entry, entry_dir, fetch_entry};
+use aipro_engines::download::{download, downloading, drop_partial, entry_dir, fetch_entry};
 use aipro_engines::run::Progress;
 use aipro_media::catalog::{Engine, Entry};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -198,7 +198,7 @@ fn downloads() {
         assert_eq!(std::fs::read(&dest).unwrap(), body());
         assert_eq!(
             seen.lock().unwrap().iter().filter(|s| s.0 == "/416").map(|s| s.1.clone()).collect::<Vec<_>>(),
-            [Some(format!("bytes=10-")), None],
+            [Some("bytes=10-".to_string()), None],
             "the dead part is not asked for again"
         );
 
@@ -212,11 +212,23 @@ fn downloads() {
         let e = entry("stall", format!("{at}/stall"));
         let before = seen.lock().unwrap().len();
         let both = async { tokio::join!(fetch_entry(&e, &|_, _| {}), fetch_entry(&e, &|_, _| {})) };
-        assert!(tokio::time::timeout(Duration::from_secs(1), both).await.is_err());
+        tokio::pin!(both);
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut both).await.is_err());
         assert_eq!(seen.lock().unwrap().len(), before + 1, "one request for both callers");
         assert!(part(&e).exists());
-        drop_entry(&e).await;
+        // still being fetched: another caller's cancel leaves its files
+        drop_partial(&e, &[]).await;
+        assert!(part(&e).exists(), "another caller's download was deleted");
+    });
+    rt.block_on(async {
+        let e = entry("stall", String::new());
+        drop_partial(&e, &[]).await;
         assert!(!entry_dir(&e).exists());
+        // a whole model stays: only its companion was being fetched
+        std::fs::create_dir_all(entry_dir(&e)).unwrap();
+        std::fs::write(entry_dir(&e).join("x.bin"), body()).unwrap();
+        drop_partial(&e, &[]).await;
+        assert!(entry_dir(&e).join("x.bin").exists(), "a cancel deleted a whole model");
     });
     drop(rt);
 }

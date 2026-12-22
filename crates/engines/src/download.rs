@@ -142,9 +142,15 @@ pub fn entry_dir(e: &Entry) -> PathBuf {
     paths::models().join(engine_name(e.engine)).join(&e.id)
 }
 
-/// Remove a catalog model's files (a cancelled download).
-pub async fn drop_entry(e: &Entry) {
-    let _ = tokio::fs::remove_dir_all(entry_dir(e)).await;
+/// Remove what a cancelled download of `e` left: the parts of it and its companions, never a model
+/// that is whole, nor one another caller still fetches.
+pub async fn drop_partial(e: &Entry, all: &[Entry]) {
+    for x in with_needs(e, all) {
+        let dir = entry_dir(&x);
+        if !is_complete(&x).await && !FETCHES.live(&dir.to_string_lossy()) {
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
+    }
 }
 
 /// Written last into a folder model: every file arrived.

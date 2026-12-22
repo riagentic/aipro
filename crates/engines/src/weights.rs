@@ -17,6 +17,7 @@ use regex::Regex;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::flight::{Flights, Say};
 use crate::{NET, lock};
 
 pub fn loras_dir() -> PathBuf {
@@ -230,50 +231,59 @@ pub async fn add_lora(source: &str, got: &(dyn Fn(u64, u64) + Send + Sync)) -> R
     let dir = loras_dir();
     let dest = within(&dir, &src.name)?;
     if !tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_file()) {
-        let probe = get(&src.url).header("range", format!("bytes=0-{HEADER_PROBE}")).send().await;
-        let probe = probe.map_err(|e| e.to_string())?;
-        if !probe.status().is_success() {
-            return Err(format!("cannot read {} (HTTP {})", src.url, probe.status().as_u16()));
-        }
-        parse_header(&prefix(probe).await?)?; // a safetensors file, or refuse
-        tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut res = get(&src.url).send().await.map_err(|e| e.to_string())?;
-        if !res.status().is_success() {
-            return Err(format!("download failed (HTTP {})", res.status().as_u16()));
-        }
-        let total = res.content_length().unwrap_or(0);
-        if total > MAX_LORA_BYTES {
-            return Err(format!("{:.1} GB is too large for a LoRA — that looks like a checkpoint", total as f64 / 1e9));
-        }
-        let part = PathBuf::from(format!("{}.part", dest.display()));
-        let body = async {
-            let e = |e: std::io::Error| format!("{}: {e}", part.display());
-            let mut sink = tokio::fs::File::create(&part).await.map_err(e)?;
-            let mut n = 0;
-            while let Some(c) = res.chunk().await.map_err(|e| e.to_string())? {
-                n += c.len() as u64;
-                if n > MAX_LORA_BYTES {
-                    return Err("larger than 4 GB — not a LoRA".to_string());
-                }
-                sink.write_all(&c).await.map_err(e)?;
-                got(n, total);
-            }
-            sink.flush().await.map_err(e)?;
-            if total > 0 && n != total {
-                return Err(format!("download incomplete: {n} of {total} bytes"));
-            }
-            Ok(())
-        };
-        // a failed or cancelled LoRA leaves no part behind (it never resumes)
-        let left = Part(&part);
-        body.await?;
-        std::mem::forget(left);
-        tokio::fs::rename(&part, &dest).await.map_err(|e| format!("{}: {e}", dest.display()))?;
-        store_changed();
+        // one download per file: a second caller joins the first
+        let (key, url, to) = (dest.to_string_lossy().into_owned(), src.url.clone(), dest.clone());
+        LORAS.join(&key, move |say| fetch_lora(url, dir, to, say), |(n, total)| got(n, total)).await?;
     }
     let h = header_of(&dest).await?;
     let size = tokio::fs::metadata(&dest).await.map_err(|e| format!("{}: {e}", dest.display()))?.len();
     Ok(file_of(&src.name, size, &fingerprint(&h.keys, &h.metadata), &checkpoint_entries().await))
+}
+
+static LORAS: Flights<(), (u64, u64)> = Flights::new();
+
+async fn fetch_lora(url: String, dir: PathBuf, dest: PathBuf, got: Say<(u64, u64)>) -> Result<(), String> {
+    let probe = get(&url).header("range", format!("bytes=0-{HEADER_PROBE}")).send().await;
+    let probe = probe.map_err(|e| e.to_string())?;
+    if !probe.status().is_success() {
+        return Err(format!("cannot read {} (HTTP {})", url, probe.status().as_u16()));
+    }
+    parse_header(&prefix(probe).await?)?; // a safetensors file, or refuse
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut res = get(&url).send().await.map_err(|e| e.to_string())?;
+    if !res.status().is_success() {
+        return Err(format!("download failed (HTTP {})", res.status().as_u16()));
+    }
+    let total = res.content_length().unwrap_or(0);
+    if total > MAX_LORA_BYTES {
+        return Err(format!("{:.1} GB is too large for a LoRA — that looks like a checkpoint", total as f64 / 1e9));
+    }
+    let part = PathBuf::from(format!("{}.part", dest.display()));
+    let body = async {
+        let e = |e: std::io::Error| format!("{}: {e}", part.display());
+        let mut sink = tokio::fs::File::create(&part).await.map_err(e)?;
+        let mut n = 0;
+        while let Some(c) = res.chunk().await.map_err(|e| e.to_string())? {
+            n += c.len() as u64;
+            if n > MAX_LORA_BYTES {
+                return Err("larger than 4 GB — not a LoRA".to_string());
+            }
+            sink.write_all(&c).await.map_err(e)?;
+            got((n, total));
+        }
+        sink.flush().await.map_err(e)?;
+        if total > 0 && n != total {
+            return Err(format!("download incomplete: {n} of {total} bytes"));
+        }
+        Ok(())
+    };
+    // a failed or cancelled LoRA leaves no part behind (it never resumes)
+    let left = Part(&part);
+    body.await?;
+    std::mem::forget(left);
+    tokio::fs::rename(&part, &dest).await.map_err(|e| format!("{}: {e}", dest.display()))?;
+    store_changed();
+    Ok(())
 }
 
 /// Removes a partial file when dropped.

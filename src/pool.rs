@@ -238,7 +238,7 @@ async fn fetch(id: String) -> Result<(), String> {
         Err(_) => {
             let all = acquire::entries().await;
             if let Some(e) = all.iter().find(|x| entry_id(x) == id) {
-                download::drop_entry(e).await;
+                download::drop_partial(e, &all).await;
             }
             Err(String::new())
         }

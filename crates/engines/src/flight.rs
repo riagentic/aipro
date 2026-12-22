@@ -32,6 +32,11 @@ impl<T: Clone + Send + Sync + 'static, P: Clone + Send + Sync + 'static> Flights
         Flights(Mutex::new(BTreeMap::new()))
     }
 
+    /// Whether `key`'s job runs (someone awaits it).
+    pub(crate) fn live(&self, key: &str) -> bool {
+        lock(&self.0).get(key).and_then(Weak::upgrade).is_some_and(|f| f.done.borrow().is_none())
+    }
+
     /// `key`'s job — the running one, else `job` started now — awaited; `on` gets its progress.
     pub(crate) async fn join<F, Fut>(&self, key: &str, job: F, on: impl Fn(P)) -> Result<T, String>
     where
