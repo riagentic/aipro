@@ -354,9 +354,9 @@ async fn the_event_log_keeps_no_prompt_and_no_answer() {
 }
 
 /// The broker's events for one streamed ask of `n` words over about `ms` (each word a progress
-/// step when `rate`), its Requests list full (`full`: 100 kept) or not: how many, and their
-/// stored bytes (method, arguments, inputs).
-async fn logged(n: usize, ms: u64, rate: bool, full: bool) -> (usize, usize) {
+/// step when `rate`), its Requests list full (`full`: 100 kept) or not: how many, their stored
+/// bytes (method, arguments, inputs), and how long it really ran (a loaded machine stretches it).
+async fn logged(n: usize, ms: u64, rate: bool, full: bool) -> (usize, usize, Duration) {
     let w = world(vec![model("a", &[Cap::Text], true)]);
     for _ in 0..if full { 100 } else { 0 } {
         let no = w.broker.connect("app-a".into(), json!({ "task": "video" }), None).unwrap().await.unwrap();
@@ -364,14 +364,16 @@ async fn logged(n: usize, ms: u64, rate: bool, full: bool) -> (usize, usize) {
     }
     let text = vec!["word"; n].join(" ");
     let req = json!({ "v": 1, "id": "n", "input": { "text": text }, "params": { "gap": ms / n as u64, "rate": rate, "ms": 0 } });
+    let t = Instant::now();
     out(ask(&w, "app-a", "music/a", req).await.unwrap());
+    let took = t.elapsed();
     let events = w.broker.store(|s| s.events()).unwrap();
     let mine: Vec<_> = events.iter().filter(|e| e.method.starts_with("ask")).collect();
     let bytes = mine
         .iter()
         .map(|e| e.method.len() + e.args.to_string().len() + aio::serde_json::to_string(&e.inputs).unwrap().len())
         .sum();
-    (mine.len(), bytes)
+    (mine.len(), bytes, took)
 }
 
 #[tokio::test]
@@ -379,12 +381,12 @@ async fn a_streamed_ask_commits_its_row_at_most_every_2_s() {
     for (n, ms, rate, full) in
         [(200, 1_000, false, false), (200, 1_000, true, false), (600, 5_000, true, false), (600, 5_000, true, true)]
     {
-        let (events, bytes) = logged(n, ms, rate, full).await;
+        let (events, bytes, took) = logged(n, ms, rate, full).await;
         eprintln!(
-            "ask of {n} words over {ms} ms (progress each word: {rate}, 100 requests kept: {full}): {events} events, {bytes} bytes"
+            "ask of {n} words over {ms} ms, ran {took:?} (progress each word: {rate}, 100 requests kept: {full}): {events} events, {bytes} bytes"
         );
         // Its call; its run's start; each 2 s of progress that changed; its end.
-        assert!(events <= 3 + (ms / 2_000) as usize + 1, "{events} events");
+        assert!(events <= 3 + (took.as_millis() / 2_000) as usize + 1, "{events} events in {took:?}");
     }
 }
 
