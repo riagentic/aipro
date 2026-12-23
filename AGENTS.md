@@ -51,7 +51,9 @@ part with examples: https://github.com/riagentic/aio-rs/blob/v0.8.3/docs/README.
   running and serving other apps: never start this one on the real home
   while porting. Every run and test uses a throwaway home
   (`AIORT_DATA=<dir>` or `--home <dir>`) and its own `XDG_RUNTIME_DIR` /
-  `AIO_APPS_DIR`, so it never shows up to other apps as `aipro`.
+  `AIO_APPS_DIR`, so it never shows up to other apps as `aipro`. A
+  throwaway run also sets `DBUS_SESSION_BUS_ADDRESS=disabled:`, else its
+  tray icon shows on the person's panel as a second aipro.
 - Never stop, signal or touch the running Deno aipro, its engines or
   `~/.aipro`.
 - Pure rules live in `crates/*` (no I/O, no aio); cells, processes and

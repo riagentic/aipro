@@ -16,6 +16,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   still does not fit goes to RAM (slower). Media and music need 6 GB free on one GPU for that.
   Speech-to-text runs on the CPU then.
 
+### Fixed
+
+- Chats no longer wait forever when other programs hold part of the GPU: with no room for Muse
+  Glimmer's Basalt pack, its GGUF serves them on llama.cpp.
+
 ## [0.2.118] - 2026-12-22
 
 The first tagged release: the Rust port of aipro, on aio-rs 0.8.3. It opens the same home and

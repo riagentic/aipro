@@ -15,6 +15,7 @@ use aipro_contract::{Cap, Chunk, Output, Reply, Response, Status};
 use aipro_engines::BoxFut;
 use aipro_engines::engines::Engine;
 use aipro_engines::run::{Progress, RunCtx};
+use aipro_pick::defaults::{MUSE_GLIMMER, MUSE_GLIMMER_GGUF};
 use aipro_pick::models::{Model, RuntimeId};
 use aipro_runners::hw::{Gpu, Hw};
 use aipro_sched::engine::EngineInfo;
@@ -66,6 +67,9 @@ impl Drop for Running {
 
 async fn run(ctx: RunCtx) -> Result<Output, String> {
     let id = ctx.model.id.clone();
+    if id == MUSE_GLIMMER {
+        return Err("busy: needs 22.9 GB of GPU memory".into());
+    }
     let load = {
         let mut f = fake();
         match &f.loaded {
@@ -211,6 +215,18 @@ async fn until(what: &str, f: impl Fn() -> bool) {
         assert!(Instant::now() < end, "never: {what}");
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
+}
+
+#[tokio::test]
+async fn a_model_with_no_room_gives_way_to_its_stand_in() {
+    let as_id = |id: &str| Model { id: id.into(), ..model("muse", &[Cap::Text], false) };
+    let w = world(vec![as_id(MUSE_GLIMMER), as_id(MUSE_GLIMMER_GGUF)]);
+    let req = json!({ "v": 1, "id": "f1", "input": { "text": "hi" } });
+    let r = ask(&w, "app-a", MUSE_GLIMMER, req).await.unwrap();
+    let Reply::Ok(done) = &r else { panic!("declined") };
+    assert_eq!(done.served.model, MUSE_GLIMMER_GGUF);
+    assert!(done.served.note.contains("has no room"), "{}", done.served.note);
+    assert_eq!(out(r), json!("HI"));
 }
 
 #[tokio::test]

@@ -22,6 +22,7 @@ use aipro_contract::{
 };
 use aipro_pick::acquire::parse_spec;
 use aipro_pick::ctx::{ctx_of, defaults_for};
+use aipro_pick::defaults::fallback;
 use aipro_pick::events::{EvKind, mode_alert};
 use aipro_pick::listing::listing;
 use aipro_pick::models::{Model, vram_need};
@@ -776,6 +777,9 @@ impl Broker {
                                     aipro_engines::events::event(&m, EvKind::Waiting, &w);
                                 }));
                             }
+                            if self.stand_in(s, why) {
+                                return self.serve(cx, s, Got::Woke);
+                            }
                             return self.no_room(cx, s, why.to_string(), now);
                         }
                         None => {
@@ -790,6 +794,11 @@ impl Broker {
         if self.cancelling.contains(&s.id) {
             self.finish(s, Status::Cancelled, "cancelled", now);
             return self.ended(cx, s, Reply::Declined(failed("cancelled")));
+        }
+        // Refused before, its stand-in already in memory: no second try that would unload it.
+        let warm = fallback(&s.model).and_then(|f| self.model(f)).is_some_and(|m| m.loaded);
+        if let Some(why) = self.waited.get(&s.model).filter(|_| warm).cloned() {
+            self.stand_in(s, &why);
         }
         let loaded = self.model(&s.model).is_some_and(|m| m.loaded);
         let boost = self.reqs.iter().find(|r| r.id == s.id).and_then(|r| r.boost);
@@ -828,6 +837,20 @@ impl Broker {
             in_use,
             remote: is_remote(&s.app),
         }))
+    }
+
+    /// A model with no room gives way to its stand-in (Basalt's pack → the GGUF on llama.cpp,
+    /// which keeps what does not fit in RAM); the answer names what ran and why. false: none here.
+    fn stand_in(&mut self, s: &mut Serving, why: &str) -> bool {
+        let Some(m) = fallback(&s.model).and_then(|f| self.model(f)).filter(|m| m.ready).cloned() else {
+            return false;
+        };
+        s.served = served(&m, s.task, Why::Fallback, &format!("{} has no room: {why}", s.model));
+        s.model = m.id.clone();
+        if let Some(r) = self.mine(&s.id) {
+            r.model = m.id;
+        }
+        true
     }
 
     /// No room now: wait in the queue while the deadline allows, else busy.
