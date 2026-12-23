@@ -1,8 +1,9 @@
 //! GPU referee: before any cold load, make sure one GPU has the room (or, for a model that may
 //! spread, a few together) — after each one's reserve for the OS and monitors. Frees idle models
 //! (biggest first) when that can make room, re-measures; else a model with a planner goes hybrid —
-//! the GPUs' free room and RAM the rest — one such model at a time. Anything else is refused with
-//! "busy:" rather than ever overcommitting.
+//! the GPUs' free room and RAM the rest — one such model at a time; an engine that spills by itself
+//! ([`ensure_room_spill`]) loads on one GPU's free room, the rest in RAM. Anything else is refused
+//! with "busy:" rather than ever overcommitting.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -105,8 +106,23 @@ pub async fn ensure_room_on(
     planner: Option<&Planner<'_>>,
     cards: Option<&[String]>,
 ) -> Result<(Room, Turn), String> {
+    turn_on(Ask { need_b, spread, planner, cards, floor_b: None }, in_use, log).await
+}
+
+/// What a load asks of the referee.
+#[derive(Clone, Copy)]
+struct Ask<'a, 'p> {
+    need_b: u64,
+    spread: bool,
+    planner: Option<&'a Planner<'p>>,
+    cards: Option<&'a [String]>,
+    /// The engine keeps what does not fit in RAM, given this much GPU memory.
+    floor_b: Option<u64>,
+}
+
+async fn turn_on(ask: Ask<'_, '_>, in_use: &[String], log: Option<&Proc>) -> Result<(Room, Turn), String> {
     let permit = TURN.acquire().await.map_err(|e| e.to_string())?;
-    let (room, on, need) = place(need_b, in_use, log, spread, planner, cards).await?;
+    let (room, on, need) = place(ask, in_use, log).await?;
     let (tx, mut ended) = oneshot::channel();
     let used_at: u64 = on.iter().map(|g| g.used_b).sum();
     let ids: Vec<String> = on.into_iter().map(|g| g.id).collect();
@@ -136,6 +152,20 @@ pub async fn ensure_room_on(
 pub async fn ensure_room(need_b: u64, in_use: &[String], log: Option<&Proc>) -> Result<(String, Turn), String> {
     let (room, turn) = ensure_room_on(need_b, in_use, log, false, None, None).await?;
     Ok((room.cuda.into_iter().next().unwrap_or_default(), turn))
+}
+
+/// [`ensure_room`] for an engine that spills to RAM by itself: when no GPU can be given `need_b`,
+/// one with `floor_b` free does, if RAM holds the rest. The `bool`: it spilled.
+pub async fn ensure_room_spill(
+    need_b: u64,
+    floor_b: u64,
+    in_use: &[String],
+    log: Option<&Proc>,
+) -> Result<(String, Turn, bool), String> {
+    let ask = Ask { need_b, spread: false, planner: None, cards: None, floor_b: Some(floor_b.min(need_b)) };
+    let (room, turn) = turn_on(ask, in_use, log).await?;
+    let spilled = room.free_b.first().is_some_and(|&f| f < need_b);
+    Ok((room.cuda.into_iter().next().unwrap_or_default(), turn, spilled))
 }
 
 /// Something holding GPU memory that aipro may release: an own engine's model, else Ollama's.
@@ -213,6 +243,7 @@ fn decide(
     planner: Option<&Planner>,
     idle: &[(String, u64)],
     hybrid: Option<&str>,
+    floor_b: Option<u64>,
 ) -> (Step, String) {
     // A GPU without a monitor goes first: heavy compute on the display one makes the desktop and
     // games stutter. The roomiest first within each kind, so a split fills the headless cards
@@ -279,24 +310,29 @@ fn decide(
         if planner.is_none() && !spread { nv.iter().map(|g| usable_of(g, r)).max().unwrap_or(0) } else { u64::MAX };
     let after_idle = most_free.saturating_add(idle.iter().map(|h| h.1).sum()).min(reach);
     let helps = after_idle >= need_b || (planner.is_some() && !slot_busy && (best.is_none() || hybrid.is_some()));
-    if !idle.is_empty() && helps {
+    // A spilling load frees them all: the more of it on the GPU, the faster.
+    if !idle.is_empty() && (helps || floor_b.is_some()) {
         return (Step::Free(0), why);
     }
     match best {
         Some((on, p)) if hybrid.is_none() => (Step::Go { on, plan: Some(p), hybrid: true }, why),
-        _ => (Step::Refuse(why.clone()), why),
+        _ => {
+            let spills = |&i: &usize| {
+                let free = free_of(&nv[i], r);
+                floor_b.is_some_and(|f| free >= f && ram >= need_b.saturating_sub(free))
+            };
+            // the roomiest, so the least is in RAM
+            match order.iter().copied().filter(spills).max_by_key(|&i| free_of(&nv[i], r)) {
+                Some(i) => (Step::Go { on: vec![i], plan: None, hybrid: false }, why),
+                None => (Step::Refuse(why.clone()), why),
+            }
+        }
     }
 }
 
 /// The room, the GPUs it is on and what will show there once loaded.
-async fn place(
-    need_b: u64,
-    in_use: &[String],
-    log: Option<&Proc>,
-    spread: bool,
-    planner: Option<&Planner<'_>>,
-    cards: Option<&[String]>,
-) -> Result<(Room, Vec<Gpu>, u64), String> {
+async fn place(ask: Ask<'_, '_>, in_use: &[String], log: Option<&Proc>) -> Result<(Room, Vec<Gpu>, u64), String> {
+    let Ask { need_b, spread, planner, cards, floor_b } = ask;
     let pool = pool()?;
     let say = |t: &str| {
         if let Some(p) = log {
@@ -330,7 +366,7 @@ async fn place(
         let sizes: Vec<(String, u64)> = idle.iter().map(|h| (h.id.clone(), h.vram_b)).collect();
         let hybrid = lock(&HYBRID).clone();
         let ram = hw.ram_total_b.saturating_sub(hw.ram_used_b);
-        let (step, said) = decide(&nv, &reserves, ram, need_b, spread, planner, &sizes, hybrid.as_deref());
+        let (step, said) = decide(&nv, &reserves, ram, need_b, spread, planner, &sizes, hybrid.as_deref(), floor_b);
         why = said;
         match step {
             Step::Go { on, plan, hybrid } => {
@@ -339,7 +375,12 @@ async fn place(
                     say(&format!("{} does not fit the GPUs: hybrid, the rest in RAM", gb(need_b)));
                 }
                 let on: Vec<Gpu> = on.into_iter().map(|i| nv[i].clone()).collect();
-                let show = plan.as_ref().map_or(need_b, |p| p.vram_b.iter().sum());
+                let free: u64 = on.iter().map(|g| free_of(g, &reserves)).sum();
+                if floor_b.is_some() && free < need_b {
+                    say(&format!("{} does not fit the {} free on the GPU: the rest in RAM", gb(need_b), gb(free)));
+                }
+                // what will show on the GPUs: a spilled load shows no more than was free
+                let show = plan.as_ref().map_or(need_b.min(free), |p| p.vram_b.iter().sum());
                 let room = Room {
                     cuda: on.iter().map(|g| g.id["nvidia:".len()..].to_string()).collect(),
                     free_b: on.iter().map(|g| free_of(g, &reserves)).collect(),
@@ -398,10 +439,10 @@ mod tests {
     #[test]
     fn fits_on_the_roomiest_card() {
         let nv = [gpu(0, 24, 20), gpu(1, 24, 4)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, false, None, NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, false, None, NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![1], plan: None, hybrid: false });
         // spread: the fewest cards that hold it together
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 22 * GB, true, None, NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 22 * GB, true, None, NONE, None, None);
         assert!(matches!(s, Step::Go { ref on, .. } if on.len() == 2), "{s:?}");
     }
 
@@ -409,15 +450,15 @@ mod tests {
     fn a_gpu_without_a_monitor_goes_first_and_one_card_when_it_holds_the_model() {
         // the headless card is the smaller one, but it holds the model: there alone
         let nv = [screen(0, 24, 4), gpu(1, 24, 12)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, true, None, NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, true, None, NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![1], plan: None, hybrid: false });
         // only the display card holds it: one card, not a split
         let nv = [screen(0, 24, 0), gpu(1, 24, 20)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 18 * GB, true, None, NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 18 * GB, true, None, NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![0], plan: None, hybrid: false });
         // two cards are needed: the display one only adds what the other cannot hold
         let nv = [screen(0, 32, 4), gpu(1, 24, 16)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 30 * GB, true, None, NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 30 * GB, true, None, NONE, None, None);
         assert!(matches!(s, Step::Go { ref on, .. } if on == &[1, 0]), "{s:?}");
     }
 
@@ -425,15 +466,15 @@ mod tests {
     fn frees_idle_only_when_that_helps() {
         let nv = [gpu(0, 24, 20)];
         let idle = [("llama/big".to_string(), 12 * GB), ("llama/small".to_string(), 2 * GB)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, false, None, &idle, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 10 * GB, false, None, &idle, None, None);
         assert_eq!(s, Step::Free(0), "the biggest first");
         // all of them together cannot make room: another program holds it — nothing freed
-        let (s, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, false, None, &idle, None);
+        let (s, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, false, None, &idle, None, None);
         assert_eq!(s, Step::Refuse(why.clone()));
         assert_eq!(why, "busy: needs 30.0 GB of GPU memory; the roomiest GPU has 4.0 GB free after reserves");
         // a reserve counts as taken
         let r = Reserves::from([("nvidia:0".to_string(), 2 * GB)]);
-        let (_, why) = decide(&nv, &r, 0, 30 * GB, false, None, NONE, None);
+        let (_, why) = decide(&nv, &r, 0, 30 * GB, false, None, NONE, None, None);
         assert!(why.contains("has 2.0 GB free"), "{why}");
     }
 
@@ -443,15 +484,15 @@ mod tests {
         // 30 GB, so it stays loaded instead of being unloaded for nothing on each attempt
         let nv = [gpu(0, 24, 0), gpu(1, 24, 0)];
         let idle = [("llama/big".to_string(), 8 * GB)];
-        let (s, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, false, None, &idle, None);
+        let (s, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, false, None, &idle, None, None);
         assert_eq!(s, Step::Refuse(why));
         // it can hold it together: spread loads still free what they may gain
         let nv = [gpu(0, 24, 18), gpu(1, 24, 18)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 20 * GB, true, None, &idle, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 20 * GB, true, None, &idle, None, None);
         assert_eq!(s, Step::Free(0));
         // and a card that can hold it keeps the idle model's help
         let nv = [gpu(0, 24, 20), gpu(1, 24, 4)];
-        let (s, _) = decide(&nv, &Reserves::new(), 0, 22 * GB, false, None, &idle, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 0, 22 * GB, false, None, &idle, None, None);
         assert_eq!(s, Step::Free(0));
     }
 
@@ -461,13 +502,13 @@ mod tests {
         let whole = |_: &[u64], _: u64| Some(plan(false));
         let p = Planner { id: "llama/a", plan: &whole };
         let nv = [screen(0, 32, 4), gpu(1, 24, 4)];
-        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 10 * GB, true, Some(&p), NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 10 * GB, true, Some(&p), NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![1], plan: Some(plan(false)), hybrid: false });
         // only the display card holds it: there, whole — not split with the headless one
         let one_card = |room: &[u64], _: u64| (room.len() == 1 && room[0] >= 18 * GB).then(|| plan(false));
         let p = Planner { id: "llama/a", plan: &one_card };
         let nv = [screen(0, 24, 0), gpu(1, 24, 20)];
-        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 18 * GB, true, Some(&p), NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 18 * GB, true, Some(&p), NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![0], plan: Some(plan(false)), hybrid: false });
     }
 
@@ -476,19 +517,19 @@ mod tests {
         let nv = [gpu(0, 24, 4)];
         let whole = |_: &[u64], _: u64| Some(plan(false));
         let p = Planner { id: "llama/a", plan: &whole };
-        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![0], plan: Some(plan(false)), hybrid: false });
         let split = |_: &[u64], _: u64| Some(plan(true));
         let p = Planner { id: "llama/a", plan: &split };
-        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, None);
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, None, None);
         assert_eq!(s, Step::Go { on: vec![0], plan: Some(plan(true)), hybrid: true });
         // the slot is taken and its model serving: refused, saying so
-        let (s, why) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, Some("llama/b"));
+        let (s, why) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), NONE, Some("llama/b"), None);
         assert!(matches!(s, Step::Refuse(_)));
         assert!(why.ends_with("— llama/b already runs hybrid and is busy"), "{why}");
         // the slot's model is idle: it goes first
         let idle = [("llama/b".to_string(), 8 * GB)];
-        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), &idle, Some("llama/b"));
+        let (s, _) = decide(&nv, &Reserves::new(), 64 * GB, 30 * GB, true, Some(&p), &idle, Some("llama/b"), None);
         assert_eq!(s, Step::Free(0));
     }
 
@@ -497,13 +538,29 @@ mod tests {
         let nv = [gpu(0, 24, 4)];
         let never = |_: &[u64], _: u64| None;
         let p = Planner { id: "llama/a", plan: &never };
-        let (_, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, true, Some(&p), NONE, None);
+        let (_, why) = decide(&nv, &Reserves::new(), 0, 30 * GB, true, Some(&p), NONE, None, None);
         assert!(why.ends_with("free after reserves, too little even with most of it in RAM"), "{why}");
         let ram_short = |_: &[u64], ram: u64| (ram == u64::MAX).then(|| plan(true));
         let p = Planner { id: "llama/a", plan: &ram_short };
-        let (s, why) = decide(&nv, &Reserves::new(), GB, 30 * GB, true, Some(&p), NONE, None);
+        let (s, why) = decide(&nv, &Reserves::new(), GB, 30 * GB, true, Some(&p), NONE, None, None);
         assert!(matches!(s, Step::Refuse(_)));
         assert!(why.ends_with("the GPUs have 20.0 GB free after reserves and RAM cannot hold the rest"), "{why}");
+    }
+
+    #[test]
+    fn a_spilling_load_takes_what_is_free_and_ram_the_rest() {
+        let nv = [gpu(0, 24, 18), gpu(1, 24, 14)];
+        let go = |ram, floor, idle: &[(String, u64)]| {
+            decide(&nv, &Reserves::new(), ram, 20 * GB, false, None, idle, None, floor).0
+        };
+        // the roomiest card, 10 GB there and 10 GB in RAM
+        assert_eq!(go(64 * GB, Some(6 * GB), NONE), Step::Go { on: vec![1], plan: None, hybrid: false });
+        // idle models go first
+        assert_eq!(go(64 * GB, Some(6 * GB), &[("llama/a".into(), GB)]), Step::Free(0));
+        // RAM too short, the GPU under the floor, or an engine that cannot spill
+        assert!(matches!(go(10 * GB, Some(6 * GB), NONE), Step::Refuse(_)));
+        assert!(matches!(go(64 * GB, Some(12 * GB), NONE), Step::Refuse(_)));
+        assert!(matches!(go(64 * GB, None, NONE), Step::Refuse(_)));
     }
 
     #[test]

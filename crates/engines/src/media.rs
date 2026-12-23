@@ -41,7 +41,7 @@ use crate::download::{download, downloading, entry_dir, fetch_entry, is_complete
 use crate::engines::Engine;
 use crate::flight::{Flights, Say};
 use crate::py::files;
-use crate::room::ensure_room;
+use crate::room::ensure_room_spill;
 use crate::run::{Progress, RunCtx};
 use crate::weights::{checkpoint_entries, gemma_gguf, loras_dir, loras_steps};
 use crate::worker::store_of;
@@ -469,6 +469,9 @@ fn shown(ev: &Value, pre: &str, fits_gpu: bool, began: &mut Option<(Instant, u64
     Progress { p, fits_gpu: mode.map(|_| fits_gpu) }
 }
 
+/// GPU memory the engine needs to stream a model layer by layer from RAM: its working memory.
+const STREAM_FLOOR_B: u64 = 6 * GB;
+
 /// One job on the worker, in the request's turn: room on a GPU (at most one whole card — the
 /// engine spreads or streams a bigger model itself), then the run, its progress relayed.
 async fn job(ctx: &RunCtx, turn: &mut Turn, e: &Entry, body: Value, note: &str) -> Result<Value, String> {
@@ -486,7 +489,7 @@ async fn job(ctx: &RunCtx, turn: &mut Turn, e: &Entry, body: Value, note: &str) 
             send(json!({ "op": "unload" }), turn, |_| {}).await?;
             lock(&NOW).current = None;
         }
-        _room = Some(ensure_room(need_b.min(card()), &ctx.in_use, Some(&WORKER)).await?.1);
+        _room = Some(ensure_room_spill(need_b.min(card()), STREAM_FLOOR_B, &ctx.in_use, Some(&WORKER)).await?.1);
     }
     // Said before it loads, so another engine's referee sees what it takes (and frees it through
     // `unload`, which stops the worker) — once the worker runs: `info` forgets what a stopped one held.

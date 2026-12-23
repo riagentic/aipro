@@ -15,7 +15,7 @@ use aipro_sched::tasks::{from_reply, inline_images, newest_images, to_call};
 use serde_json::{Map, Value, json};
 
 use crate::engines::engine_for;
-use crate::room::ensure_room;
+use crate::room::ensure_room_spill;
 use crate::{LOOPBACK, now_ms};
 
 /// A request's progress as the caller sees it, and whether the model would fit this machine's
@@ -112,9 +112,10 @@ pub async fn open_ai(ctx: &RunCtx) -> Result<Output, String> {
     // Referee only on a machine aipro has measured itself (tests never have).
     let measured = !POLICY.read().unwrap_or_else(|e| e.into_inner()).hw.gpus.is_empty();
     let _turn = if !ctx.model.loaded && !ctx.model.paid && measured {
-        // Cold load: the referee frees idle models until one GPU has the room.
+        // Cold load: the referee frees idle models until one GPU has the room; Ollama keeps what
+        // still does not fit in RAM.
         (ctx.progress)(Progress::new("load", None, Some("making room".into())));
-        Some(ensure_room(vram_need(&ctx.model) as u64, &ctx.in_use, None).await?.1)
+        Some(ensure_room_spill(vram_need(&ctx.model) as u64, 0, &ctx.in_use, None).await?.1)
     } else {
         None
     };

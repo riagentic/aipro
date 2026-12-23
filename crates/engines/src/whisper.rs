@@ -174,7 +174,12 @@ async fn start_server(
     say(Progress::new("load", Some(-1.0), Some("making room".into())));
     let nvidia = POLICY.read().unwrap_or_else(|e| e.into_inner()).hw.gpus.iter().any(|x| x.id.starts_with("nvidia:"));
     let (gpu, turn) = match nvidia {
-        true => ensure_room(vram_need(&model) as u64, &in_use, None).await.map(|(g, t)| (g, Some(t)))?,
+        // whisper.cpp cannot split a model: no room on a GPU, it runs whole on the CPU
+        true => match ensure_room(vram_need(&model) as u64, &in_use, None).await {
+            Ok((g, t)) => (g, Some(t)),
+            Err(why) if why.starts_with("busy: ") => (String::new(), None),
+            Err(why) => return Err(why),
+        },
         false => (String::new(), None),
     };
     let port = free_port(0);

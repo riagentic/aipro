@@ -22,13 +22,15 @@ use tokio::sync::Semaphore;
 
 use crate::engines::Engine;
 use crate::flight::{Flights, Say};
-use crate::room::ensure_room;
+use crate::room::ensure_room_spill;
 use crate::run::{Progress, RunCtx};
 use crate::worker::Undo;
 use crate::{BoxFut, LOOPBACK, exists, lock};
 
 const ADOPT: &str = "/opt/models/composer";
 const LM: &str = "acestep-5Hz-lm-1.7B";
+/// GPU memory ACE-Step needs with its models kept in RAM between their steps.
+const OFFLOAD_FLOOR_B: u64 = 6 * aipro_runners::hw::GB;
 
 /// Its folder, and whether it is another app's install.
 async fn root() -> (PathBuf, bool) {
@@ -118,14 +120,15 @@ async fn healthy() -> bool {
 }
 
 /// Start the sidecar on `gpu` (the referee's pick; "" = best by reserve) — one start for all.
-async fn start(gpu: String) -> Result<(), String> {
+/// `offload`: the card lacks the room, models wait in RAM.
+async fn start(gpu: String, offload: bool) -> Result<(), String> {
     if healthy().await {
         return Ok(());
     }
-    STARTS.join("music", move |_| boot(gpu), |_| {}).await
+    STARTS.join("music", move |_| boot(gpu, offload), |_| {}).await
 }
 
-async fn boot(gpu: String) -> Result<(), String> {
+async fn boot(gpu: String, offload: bool) -> Result<(), String> {
     STARTING.store(true, Ordering::SeqCst);
     // a cancelled or failed start leaves no sidecar half up
     let undo = Undo::new(|| {
@@ -152,6 +155,9 @@ async fn boot(gpu: String) -> Result<(), String> {
     // its Python child keeps the GPU.
     let api_bin = ds(&dir.join("engine/.venv/bin/acestep-api"));
     let args = ["--host".to_string(), "127.0.0.1".into(), "--port".into(), PORT.load(Ordering::SeqCst).to_string()];
+    if offload {
+        env.extend(["ACESTEP_OFFLOAD_TO_CPU", "ACESTEP_OFFLOAD_DIT_TO_CPU"].map(|k| (k.to_string(), "true".into())));
+    }
     PROC.start(&api_bin, &args, Spawn { cwd: Some(dir.join("engine")), env, ..Spawn::default() }).await?;
     for _ in 0..240 {
         if healthy().await {
@@ -179,11 +185,11 @@ async fn stop() {
 async fn load(model: String, need_b: u64, in_use: Vec<String>, say: Say<Progress>) -> Result<(), String> {
     say(Progress::new("start", Some(-1.0), Some("making room".into())));
     stop().await;
-    let (gpu, turn) = ensure_room(need_b, &in_use, Some(&PROC)).await?;
+    let (gpu, turn, spilled) = ensure_room_spill(need_b, OFFLOAD_FLOOR_B, &in_use, Some(&PROC)).await?;
     // A cancelled load's turn ends when the sidecar is gone (see `Turn::holds`).
     let turn = turn.holds(PROC.clone());
     say(Progress::new("start", None, Some(format!("starting on GPU {gpu}"))));
-    start(gpu).await?;
+    start(gpu, spilled).await?;
     say(Progress::new("load", None, Some(format!("loading {model}"))));
     let init = json!({ "model": model, "init_llm": true, "lm_model_path": LM });
     api("/v1/init", Some(init), Duration::from_secs(30 * 60)).await?;
@@ -431,7 +437,7 @@ impl Engine for Music {
         Box::pin(run(ctx))
     }
     fn start(&self) -> BoxFut<'_, Result<(), String>> {
-        Box::pin(start(String::new()))
+        Box::pin(start(String::new(), false))
     }
     fn stop(&self) -> BoxFut<'_, ()> {
         Box::pin(stop())

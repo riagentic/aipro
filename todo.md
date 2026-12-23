@@ -13,6 +13,8 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 
 ## 🧠 Models and engines
 
+- [ ] GPUs occupied: still load the model, spilling to RAM (asked 2026-12-23) · in progress: a real
+  spilled load is not yet tried · waits for: the user (OK to fill the GPUs for a test)
 - [ ] Models cleanup, second round over the media models (asked 2026-12-15) · waits for: the user
 - [ ] FITQ: is ~100 tok/s in a coding agent optimal? (asked 2026-12-15): prefill on long prompts,
   expert lines kept with and without the image room · in progress
