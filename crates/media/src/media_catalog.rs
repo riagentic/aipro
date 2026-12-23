@@ -982,6 +982,62 @@ const RIFE: Def = Def {
     ..D
 };
 
+/// TRELLIS.2 4B (Microsoft): a picture of one thing into a textured 3D model — its shape, then its
+/// colours — which ComfyUI's mesh nodes close, thin out, unwrap and paint.
+const TRELLIS2: Def = Def {
+    id: "trellis-2",
+    kind: I2v,
+    name: "TRELLIS.2 4B",
+    repo: "Comfy-Org/TRELLIS.2",
+    revision: "430a9d09b2416687018c8fe8edced2ad4858a439",
+    backend: COMFY,
+    pipeline: "trellis2",
+    params: "4B",
+    precision: Bf16,
+    license: "MIT; its image reader: DINOv3 License",
+    size_gb: 13.595,
+    vram_gb: 16.0,
+    max_pixels: 1_048_576, // the picture is read at 1024×1024
+    size_multiple: 16,
+    steps: 56, // 12 rough shape, 20 + 12 fine shape, 12 colour
+    guidance: 7.5,
+    sec_per_mp_step: 2.0,
+    companions: Some(&["birefnet"]),
+    role: Some(ModelRole::Mesh),
+    uncensored: Some(true),
+    only: Some(&[
+        "diffusion_models/trellis_2_bf16.safetensors",
+        "vae/trellis_2_shape_vae_bf16.safetensors",
+        "vae/trellis_2_texture_vae_bf16.safetensors",
+        "clip_vision/dino_v3_vit_l.safetensors",
+    ]),
+    comfy_files: &[
+        ("unet", "diffusion_models/trellis_2_bf16.safetensors"),
+        ("vae", "vae/trellis_2_shape_vae_bf16.safetensors"),
+        ("color_vae", "vae/trellis_2_texture_vae_bf16.safetensors"),
+        ("clip_vision", "clip_vision/dino_v3_vit_l.safetensors"),
+        ("cutout", "birefnet:background_removal/birefnet.safetensors"),
+    ],
+    tier: BEST,
+    note: "A picture of one thing → a textured 3D model (GLB). Runs through ComfyUI.",
+    ..D
+};
+
+/// BiRefNet: cuts the thing out of its picture before TRELLIS.2 reads it.
+const BIREFNET: Def = Def {
+    id: "birefnet",
+    name: "BiRefNet (background removal)",
+    repo: "Comfy-Org/BiRefNet",
+    revision: "884af709e9b795d89dafbf97f29c8d6a2386f5c6",
+    params: "221M",
+    license: "MIT",
+    size_gb: 0.444,
+    vram_gb: 2.0,
+    only: Some(&["background_removal/birefnet.safetensors"]),
+    note: "Cuts the subject out of a picture for TRELLIS.2.",
+    ..COMFY_SUPPORT
+};
+
 /// Sizes stay integral — a float byte count leaks into state and reads wrong.
 fn gb(n: f64) -> u64 {
     (n * 1e9).round() as u64
@@ -1062,6 +1118,8 @@ pub static ALL_MODELS: LazyLock<Vec<CatalogEntry>> = LazyLock::new(|| {
         HUNYUAN15_SUPPORT,
         SEEDVR2,
         RIFE,
+        TRELLIS2,
+        BIREFNET,
         AUDIO_MODEL,
         MMAUDIO_CLIP,
         MMAUDIO_VOCODER,

@@ -84,7 +84,7 @@ am peer aipro --types=src/peers/aipro.ts   # saves aipro's types into YOUR app
 | `{ model, strict: true }`        | exactly that model, or a refusal (+ why)              | asked             |
 | `{ …, paid: true }`              | paid cloud models may serve it too                    | —                 |
 
-- Tasks: text.chat · text.translate · text.classify · text.code · text.reason · vision.read · image.generate · image.edit · image.colorize · image.upscale · video.generate · video.animate · video.talk · video.colorize · video.upscale · video.interpolate · speech.transcribe · speech.say · speech.clone · speech.convert · audio.music · audio.effects · data.forecast — one task = one input shape = one default
+- Tasks: text.chat · text.translate · text.classify · text.code · text.reason · vision.read · image.generate · image.edit · image.colorize · image.upscale · image.mesh · video.generate · video.animate · video.talk · video.colorize · video.upscale · video.interpolate · speech.transcribe · speech.say · speech.clone · speech.convert · audio.music · audio.effects · data.forecast — one task = one input shape = one default
   model. The older names (`text`, `translate`, `image`, `video` …) still
   work: any model of that kind, as before — prefer the task ids.
 - Quality: `low` · `normal` · `best` — a minimum. Default `normal`; the
@@ -187,6 +187,7 @@ const wav = await broker.run(voice.id, {
 | image.edit | { image, prompt, negative? } | files: one PNG |
 | image.colorize | { image } (black and white) | files: one PNG |
 | image.upscale | { image } (params.scale: 1–4, default 2) | files: one PNG; meta: { width, height, scale } |
+| image.mesh | { image } (one thing, whole, on a plain background; params.faces: 5000–500000, default 200000; params.texture: 1024 · 2048 · 4096, default 2048) | files: one GLB (y up, colour, roughness and normal maps); meta: { seed, faces, texture } |
 | video.generate | { prompt, negative? } | files: one MP4; meta: { seed, width, height, asked?, frames, fps, secs, sound } |
 | video.animate | { image, prompt, negative? } (image: the first frame) | files: one MP4 |
 | video.talk | { image, audio, prompt? } (image: the face; audio: the spoken line) | files: one MP4 |
@@ -229,6 +230,7 @@ is refused — aipro manages loading.
 - video.generate · video.animate · video.talk: seed, steps, guidance, width, height, seconds, quant, loras, sound, soundPrompt, soundNegative, soundGuidance, soundModality, gemma
 - image.colorize · video.colorize: ddcolor_model, quality, input_size (ddcolor_model: artistic · large · modelscope · tiny; quality: draft · normal · best; input_size: 512 · 1024; an image uses ddcolor_model only)
 - image.upscale · video.upscale: seed, scale (scale: 1–4, default 2 — lowered so the result stays within 4K)
+- image.mesh: seed, faces, texture (another seed: another guess at the sides the picture hides)
 - video.interpolate: multiplier (2–8 frames for each one, default 2: 30 → 60 fps)
 - speech.convert, data.forecast: none (data.forecast: `input.horizon`, default 12)
 - audio.effects: seed, steps, guidance, seconds (seconds: default 8; with `video`, the clip's length)

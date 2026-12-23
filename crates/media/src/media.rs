@@ -51,6 +51,7 @@ fn task(role: ModelRole) -> Cap {
         ModelRole::Voice => Cap::Speech,
         ModelRole::Upscale => Cap::Upscale,
         ModelRole::Interpolate => Cap::Interpolate,
+        ModelRole::Mesh => Cap::Mesh,
     }
 }
 
@@ -165,6 +166,7 @@ pub fn media_params(task: Cap) -> Option<&'static [&'static str]> {
         Cap::Speech => &["speed"],
         Cap::Upscale => &["seed", "scale"],
         Cap::Interpolate => &["multiplier"],
+        Cap::Mesh => &["seed", "faces", "texture"],
         Cap::Convert => &[],
         _ => return None,
     })
@@ -182,6 +184,7 @@ pub fn media_input(task: Cap, i: &Input, edits: bool, talks: bool) -> Option<Str
     match task {
         Cap::Upscale => bad(given(&i.image) || given(&i.video), r#""upscale" takes { image } or { video }"#),
         Cap::Interpolate => bad(given(&i.video), r#""interpolate" takes { video }"#),
+        Cap::Mesh => bad(given(&i.image), r#""mesh" takes { image }"#),
         Cap::Convert => bad(given(&i.audio) && given(&i.voice), r#""convert" takes { audio, voice: a recording }"#),
         Cap::Speech => bad(given(&i.text), r#""speech" takes { text, lang?, voice? }"#),
         Cap::Audio => bad(given(&i.prompt) || given(&i.video), r#""audio" takes { prompt, video?, negative? }"#),

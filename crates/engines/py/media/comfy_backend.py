@@ -68,6 +68,8 @@ ROLE_FOLDER = {
     "lora_high": "loras",
     "lora_low": "loras",
     "interp": "frame_interpolation",
+    "color_vae": "vae",
+    "cutout": "background_removal",
 }
 
 # Wan's own default negative (from its config), used when CFG is real and the
@@ -483,6 +485,81 @@ def interpolate_workflow(*, interp: str, source: str, multiplier: int, fps: floa
     return g
 
 
+def trellis2_workflow(
+    *, unet: str, vae: str, color_vae: str, clip_vision: str, cutout: str,
+    source: str, faces: int, texture: int, seed: int, frugal: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """TRELLIS.2 as ComfyUI's own template wires it: cut the thing out, sample
+    its rough shape (32³), its fine shape (512, then 1024) and its colours,
+    then make a mesh of it — closed, remeshed, thinned to `faces`,
+    unwrapped and painted with colour, metal, roughness and normal maps.
+
+    `frugal` remeshes on a coarser grid and thins the raw shape first: half the
+    GPU memory, for a shape with a large surface (knitted wool). Both are needed:
+    the grid's cells fill the memory at 768³, the raw triangles in each at 512³."""
+    g: dict[str, dict[str, Any]] = {}
+
+    def add(name: str, cls: str, **inputs: Any) -> list:
+        g[name] = {"class_type": cls, "inputs": inputs}
+        return [name, 0]
+
+    def sample(name: str, given: str, latent: list, steps: int, cfg: float,
+               rescale: float = 0.0, until: float = 0.0, shift: float = 0.0, scheduler: str = "normal") -> list:
+        # Guidance only for the first part of the schedule (`until`), rescaled: the model's published recipe.
+        model = ["unet", 0]
+        if cfg > 1:
+            model = add(name + "_cfg", "CFGOverride", model=model, cfg=1.0, start_percent=until, end_percent=1.0)
+            model = add(name + "_rescale", "RescaleCFG", model=model, multiplier=rescale)
+        if shift:
+            model = add(name + "_shift", "ModelSamplingSD3", model=model, shift=shift)
+        return add(name, "KSampler", model=model, positive=[given, 0], negative=[given, 1], latent_image=latent,
+                   seed=seed, steps=steps, cfg=cfg, sampler_name="euler", scheduler=scheduler, denoise=1.0)
+
+    image = _source(g, source, False)
+    mask = add("mask", "RemoveBackground", image=image,
+               bg_removal_model=add("cutout", "LoadBackgroundRemovalModel", bg_removal_name=cutout))
+    crop = add("crop", "ImageCropToMask", images=image, masks=mask, width=1024, height=1024,
+               pad_factor=1.1, grow_mask=0, background="#000000")
+    add("unet", "UNETLoader", unet_name=unet, weight_dtype="default")
+    shape_vae = add("vae", "VAELoader", vae_name=vae)
+    paint_vae = add("color_vae", "VAELoader", vae_name=color_vae)
+    add("cond", "Trellis2Conditioning", image=crop,
+        clip_vision_model=add("vision", "CLIPVisionLoader", clip_name=clip_vision))
+    pos, neg = ["cond", 0], ["cond", 1]
+
+    rough = sample("rough", "cond", add("empty", "EmptyTrellis2LatentStructure", batch_size=1),
+                   12, 7.5, rescale=0.7, until=0.667, shift=5.0)
+    voxel = add("voxel", "VaeDecodeStructureTrellis2", samples=rough, vae=shape_vae, resolution="32")
+    add("stage", "Trellis2ShapeStage", positive=pos, negative=neg, voxel=voxel)
+    shape = sample("shape", "stage", ["stage", 2], 20, 7.5, rescale=0.5, until=0.769)
+    add("finer", "Trellis2UpsampleStage", positive=pos, negative=neg, shape_latent=shape,
+        vae=shape_vae, target_resolution=1024)
+    fine = sample("fine", "finer", ["finer", 2], 12, 7.5, rescale=0.5, until=0.769, scheduler="simple")
+    add("tint", "Trellis2TextureStage", positive=pos, negative=neg, shape_latent=fine)
+    colour = sample("colour", "tint", ["tint", 2], 12, 1.0)
+
+    solid = add("solid", "VaeDecodeShapeTrellis", samples=fine, vae=shape_vae)
+    painted = add("painted", "VaeDecodeTextureTrellis", samples=colour, vae=paint_vae, shape_subdivides=["solid", 1])
+    whole = add("holes", "FillHoles", mesh=solid, max_perimeter=0.03, weld_epsilon_rel=1e-5,
+                max_vertices=16, fill_chains=False)
+    whole = add("remesh", "RemeshMesh", mesh=whole, resolution=512 if frugal else 768, sign_mode="udf", band=1.0, project_back=0.9,
+                fix_poles=False, smooth_iters=3, drop_small_components=0.01, precluster_max_verts=1_500_000 if frugal else 20_000_000, **{
+                    "sign_mode.qef": False, "sign_mode.drop_inverted_components": True,
+                    "sign_mode.drop_enclosed_components": True})
+    low = add("thin", "DecimateMesh", mesh=whole, target_face_count=int(faces), placement_mode="qem", **{
+        "placement_mode.line_quadric_weight": 0.0, "placement_mode.feature_edge_quadric_weight": 0.0,
+        "placement_mode.feature_edge_min_dihedral_deg": 30.0, "placement_mode.clamp_v_to_edge": True})
+    low = add("unwrap", "UnwrapMesh", mesh=low, segmenter="pec", resolution=int(texture), padding=4, weld_distance=0.0)
+    low = add("smooth", "MeshSmoothNormals", mesh=low, crease_angle=180.0)
+    add("bake", "BakeTextureFromVoxel", mesh=low, voxel_colors=painted, texture_size=int(texture), reference_mesh=solid)
+    normals = add("normals", "BakeNormalMapFromMesh", low_poly=low, high_poly=whole, resolution=int(texture),
+                  cage_distance=0.01, ignore_backfaces=True)
+    done = add("dress", "ApplyTextureToMesh", mesh=low, base_color=["bake", 0], metallic=["bake", 1],
+               roughness=["bake", 2], normal_map=normals)
+    add("save", "SaveGLB", mesh=done, filename_prefix="aipro/mesh")
+    return g
+
+
 def sample_steps(graph: dict[str, Any]) -> dict[str, int]:
     """How many steps each sampling node runs, in graph order — the progress
     bar spans all of them, so a two-stage render counts as one run."""
@@ -646,7 +723,10 @@ _STATUS = {
     "first": "encoding the start frame", "up": "upscaling x2",
     "decode": "decoding", "hear": "decoding the sound",
     "parts": "reading the video", "encode": "encoding", "interp_model": "loading the model",
-    "interp": "making the new frames", "post": "matching the colour", "save": "writing the video",
+    "interp": "making the new frames", "post": "matching the colour", "save": "writing the file",
+    "mask": "cutting it out", "color_vae": "loading the colour VAE", "voxel": "the rough shape",
+    "solid": "the fine shape", "painted": "its colours", "remesh": "making the mesh", "thin": "thinning the mesh",
+    "unwrap": "unwrapping", "bake": "painting", "normals": "painting the relief",
 }
 
 
@@ -732,28 +812,36 @@ def stage_file(config: Config, path: str, tag: str) -> str:
     """Copy a file where LoadImage / LoadVideo read, named uniquely; returns
     the name (deleted with the render's other files)."""
     name = f"aipro-{tag}-{uuid.uuid4().hex[:8]}{os.path.splitext(path)[1].lower()}"
-    os.makedirs(os.path.join(config.work_dir, "input"), exist_ok=True)
-    shutil.copyfile(path, os.path.join(config.work_dir, "input", name))
+    restage(config, path, name)
     return name
 
 
-def render_video(
+def restage(config: Config, path: str, name: str) -> None:
+    """The file under a name it had: a graph run again finds its earlier
+    nodes' results only when their inputs are the same."""
+    os.makedirs(os.path.join(config.work_dir, "input"), exist_ok=True)
+    shutil.copyfile(path, os.path.join(config.work_dir, "input", name))
+
+
+def render_file(
     config: Config,
     graph: dict[str, Any],
     to: str,
     log: Callable[[str], None],
     on_step: Callable[[int, int], None],
     on_status: Callable[[str], None],
+    key: str = "images",
 ) -> str:
-    """Run a graph that ends in `save` (SaveVideo); its file moves to `to`.
+    """Run a graph that ends in `save` (SaveVideo; SaveGLB, whose `key` is
+    "3d"); its file moves to `to`.
     The staged input goes too."""
     server = ensure(config, log)
     written: list[str] = []
     try:
         outputs = asyncio.run(_run(server, graph, on_step, on_status))
-        written += _files(server, outputs, "save", "images")
+        written += _files(server, outputs, "save", key)
         if not written:
-            raise RuntimeError("ComfyUI finished without a video")
+            raise RuntimeError("ComfyUI finished without a file")
         shutil.move(written.pop(0), to)
         return to
     finally:

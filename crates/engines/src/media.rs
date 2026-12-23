@@ -557,6 +557,7 @@ fn file_kind(task: Cap, video: bool) -> (&'static str, &'static str) {
         Cap::Video => (".mp4", "video/mp4"),
         Cap::Upscale | Cap::Interpolate if video => (".mp4", "video/mp4"),
         Cap::Upscale | Cap::Interpolate => (".png", "image/png"),
+        Cap::Mesh => (".glb", "model/gltf-binary"),
         _ => (".wav", "audio/wav"),
     }
 }
@@ -568,6 +569,7 @@ fn speed_of(task: Cap, video: bool, secs: f64, len: f64) -> (f64, &'static str) 
         Cap::Video => (per(secs, len), "s/video-s"),
         Cap::Upscale | Cap::Interpolate if video => (per(secs, len), "s/video-s"),
         Cap::Image | Cap::Upscale | Cap::Interpolate => (r1(secs), "s/image"),
+        Cap::Mesh => (r1(secs), "s/model"),
         _ => (per(len, secs), "×realtime"),
     }
 }
@@ -583,6 +585,7 @@ fn meta_of(task: Cap, video: bool, seed: i64, size: Option<RenderSize>, r: &Valu
     };
     match task {
         Cap::Convert => put("secs", "seconds"),
+        Cap::Mesh => ["faces", "texture"].iter().for_each(|k| put(k, k)),
         Cap::Upscale | Cap::Interpolate => {
             if task == Cap::Upscale {
                 ["width", "height", "scale"].iter().for_each(|k| put(k, k));
@@ -598,7 +601,7 @@ fn meta_of(task: Cap, video: bool, seed: i64, size: Option<RenderSize>, r: &Valu
         Cap::Audio | Cap::Speech => put("secs", "seconds"),
         _ => {}
     }
-    if matches!(task, Cap::Image | Cap::Video) {
+    if matches!(task, Cap::Image | Cap::Video | Cap::Mesh) {
         m.insert("seed".into(), json!(seed));
     }
     if task == Cap::Video {
@@ -893,12 +896,14 @@ mod tests {
     fn output_kinds_speeds_and_meta() {
         assert_eq!(file_kind(Cap::Upscale, true), (".mp4", "video/mp4"));
         assert_eq!(file_kind(Cap::Upscale, false), (".png", "image/png"));
+        assert_eq!(file_kind(Cap::Mesh, false), (".glb", "model/gltf-binary"));
         assert_eq!(file_kind(Cap::Convert, false), (".wav", "audio/wav"));
         assert_eq!(file_kind(Cap::Speech, false), (".wav", "audio/wav"));
         assert_eq!(speed_of(Cap::Image, false, 12.34, 0.0), (12.3, "s/image"));
         assert_eq!(speed_of(Cap::Video, false, 60.0, 4.0), (15.0, "s/video-s"));
         assert_eq!(speed_of(Cap::Video, false, 60.0, 0.0), (0.0, "s/video-s"));
         assert_eq!(speed_of(Cap::Interpolate, true, 10.0, 5.0), (2.0, "s/video-s"));
+        assert_eq!(speed_of(Cap::Mesh, false, 90.0, 0.0), (90.0, "s/model"));
         assert_eq!(speed_of(Cap::Speech, false, 2.0, 5.0), (2.5, "×realtime"));
         let r = json!({ "path": "/o", "seconds": 5.0, "frames": 121, "fps": 24, "hasAudio": true, "notice": "" });
         let size = RenderSize { width: 1024, height: 576, asked: Size { width: 2048, height: 1152 }, upscale: true };
@@ -919,6 +924,8 @@ mod tests {
         assert!(s.is_empty(), "no seed for a voice; absent stays absent");
         let up = meta_of(Cap::Upscale, false, 7, None, &json!({ "width": 4, "height": 3, "scale": 2, "frames": 9 }));
         assert_eq!(up.keys().map(String::as_str).collect::<Vec<_>>(), ["height", "scale", "width"]);
+        let mesh = meta_of(Cap::Mesh, false, 7, None, &json!({ "path": "/o", "faces": 9, "texture": 2048 }));
+        assert_eq!(mesh.keys().collect::<Vec<_>>(), ["faces", "seed", "texture"]);
         assert_eq!(meta_of(Cap::Convert, false, 7, None, &r).keys().collect::<Vec<_>>(), ["secs"]);
     }
 

@@ -71,6 +71,10 @@ pub fn task_def(t: TaskId) -> TaskDef {
             input: Some(|i| need("image.upscale", "{ image }", has(&i.image))),
             ..def(Cap::Upscale, "Upscale", "image → bigger, sharper")
         },
+        ImageMesh => TaskDef {
+            input: Some(|i| need("image.mesh", "{ image }", has(&i.image))),
+            ..def(Cap::Mesh, "3D model", "image → 3D model")
+        },
         VideoGenerate => TaskDef {
             fits: Some(|m| !talks(m)),
             input: Some(|i| need("video.generate", "{ prompt }", has(&i.prompt))),
@@ -139,6 +143,7 @@ pub fn task_of(c: Cap) -> TaskId {
         Cap::Colorize => TaskId::VideoColorize,
         Cap::Upscale => TaskId::ImageUpscale,
         Cap::Interpolate => TaskId::VideoInterpolate,
+        Cap::Mesh => TaskId::ImageMesh,
         Cap::Convert => TaskId::SpeechConvert,
         Cap::Forecast => TaskId::DataForecast,
     }
@@ -191,6 +196,7 @@ pub fn cap_label(c: Cap) -> &'static str {
         Cap::Colorize => "Colorize",
         Cap::Upscale => "Upscale",
         Cap::Interpolate => "Interpolate",
+        Cap::Mesh => "3D model",
         Cap::Convert => "Voice change",
         Cap::Forecast => "Forecast",
     }
@@ -241,6 +247,10 @@ pub fn task_io(t: TaskId) -> TaskIo {
         ImageEdit => ("{ image, prompt, negative? }", "files: one PNG"),
         ImageColorize => ("{ image } (black and white)", "files: one PNG"),
         ImageUpscale => ("{ image } (params.scale: 1–4, default 2)", "files: one PNG; meta: { width, height, scale }"),
+        ImageMesh => (
+            "{ image } (one thing, whole, on a plain background; params.faces: 5000–500000, default 200000; params.texture: 1024 · 2048 · 4096, default 2048)",
+            "files: one GLB (y up, colour, roughness and normal maps); meta: { seed, faces, texture }",
+        ),
         VideoGenerate => {
             ("{ prompt, negative? }", "files: one MP4; meta: { seed, width, height, asked?, frames, fps, secs, sound }")
         }

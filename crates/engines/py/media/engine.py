@@ -4419,7 +4419,7 @@ def op_upscale(req: dict[str, Any]) -> dict[str, Any]:
     status, step = _comfy_progress(job, 3)
     say = lambda m: log(job, m)  # noqa: E731
     if video:
-        comfy_backend.render_video(config, graph, req["out"], say, step, status)
+        comfy_backend.render_file(config, graph, req["out"], say, step, status)
         ow, oh, ofps, oframes, osecs = _probe_video(req["out"])
         return {"path": req["out"], "width": ow, "height": oh, "scale": scale,
                 "frames": oframes, "fps": ofps, "seconds": round(osecs, 3)}
@@ -4445,9 +4445,50 @@ def op_interpolate(req: dict[str, Any]) -> dict[str, Any]:
         source=comfy_backend.stage_file(config, source, job), multiplier=mult, fps=fps,
     )
     status, step = _comfy_progress(job, 2)
-    comfy_backend.render_video(config, graph, req["out"], lambda m: log(job, m), step, status)
+    comfy_backend.render_file(config, graph, req["out"], lambda m: log(job, m), step, status)
     _w, _h, ofps, oframes, osecs = _probe_video(req["out"])
     return {"path": req["out"], "frames": oframes, "fps": ofps, "seconds": round(osecs, 3)}
+
+
+def op_mesh(req: dict[str, Any]) -> dict[str, Any]:
+    """A picture of one thing as a textured 3D model (TRELLIS.2 in ComfyUI):
+    a GLB of at most `faces` triangles."""
+    import comfy_backend  # noqa: PLC0415
+
+    job, source = req["id"], req["source"]
+    if not os.path.isfile(source):
+        raise RuntimeError(f"input is not a file: {source!r}")
+    faces, texture = int(req["faces"]), int(req["texture"])
+    emit({"id": job, "ev": "progress", "phase": "load", "step": 0, "steps": 1})
+    config, files, device = _comfy_setup(req, job)
+    log(job, f"ComfyUI · TRELLIS.2 · cuda:{device} · {faces} triangles · {texture} px textures")
+    staged = comfy_backend.stage_file(config, source, job)
+    status, step = _comfy_progress(job, 16)
+    for frugal in (False, True):
+        graph = comfy_backend.trellis2_workflow(
+            **{role: os.path.basename(path) for role, path in files.items()},
+            source=staged, faces=faces, texture=texture, seed=int(req["seed"]), frugal=frugal,
+        )
+        try:
+            comfy_backend.render_file(config, graph, req["out"], lambda m: log(job, m), step, status, key="3d")
+            break
+        except RuntimeError as exc:
+            # The mesh needs more than the shape did: again with less. ComfyUI still
+            # has the sampled shape, so only the mesh is made anew.
+            if frugal or not is_oom(exc):
+                raise
+            log(job, "the card ran out of memory — making a coarser mesh")
+        comfy_backend.restage(config, source, staged)
+    return {"path": req["out"], "faces": _glb_faces(req["out"]), "texture": texture}
+
+
+def _glb_faces(path: str) -> int:
+    """The triangles in a GLB, from its JSON header."""
+    with open(path, "rb") as f:
+        head = f.read(20)
+        doc = json.loads(f.read(int.from_bytes(head[12:16], "little")))
+    prims = [p for m in doc.get("meshes", []) for p in m["primitives"]]
+    return sum(doc["accessors"][p["indices"]]["count"] // 3 for p in prims if "indices" in p)
 
 
 def op_audio(req: dict[str, Any]) -> dict[str, Any]:
@@ -4552,7 +4593,7 @@ def op_tokens(req: dict[str, Any]) -> dict[str, Any]:
 
 # The ops that load weights onto a card — the only ones whose failure is a
 # reason to give memory back.
-RENDER_OPS = frozenset({"image", "speech", "video", "audio", "upscale", "interpolate", "convert"})
+RENDER_OPS = frozenset({"image", "speech", "video", "audio", "upscale", "interpolate", "mesh", "convert"})
 
 OPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "probe": op_probe,
@@ -4563,6 +4604,7 @@ OPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "audio": op_audio,
     "upscale": op_upscale,
     "interpolate": op_interpolate,
+    "mesh": op_mesh,
     "convert": op_convert,
 }
 

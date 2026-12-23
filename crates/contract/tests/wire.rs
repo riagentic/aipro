@@ -266,7 +266,7 @@ fn need_ok_ports_lib_test() {
 
 #[test]
 fn helpers() {
-    assert_eq!((TASKS.len(), CAPS.len()), (23, 15));
+    assert_eq!((TASKS.len(), CAPS.len()), (24, 16));
     assert!(TASKS.iter().all(|t| is_task(t.as_str())) && CAPS.iter().all(|c| is_task(c.as_str())));
     assert!(!is_task("nope") && !is_task("Text"));
     assert_eq!(LIVE, [Status::Queued, Status::Active]);

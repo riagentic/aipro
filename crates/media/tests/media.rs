@@ -117,6 +117,8 @@ fn media_input_upscale_interpolate_convert() {
     let plain = |t, i| media_input(t, &input(i), false, false);
     assert_eq!(plain(Cap::Upscale, json!({ "image": "/a.png" })), None);
     assert_eq!(plain(Cap::Upscale, json!({ "video": "/a.mp4" })), None);
+    assert_eq!(plain(Cap::Mesh, json!({ "image": "/a.png" })), None);
+    assert!(plain(Cap::Mesh, json!({ "video": "/a.mp4" })).unwrap().contains("{ image }"));
     assert!(plain(Cap::Upscale, json!({})).unwrap().contains("{ image } or { video }"));
     assert!(plain(Cap::Interpolate, json!({ "image": "/a.png" })).unwrap().contains("video"));
     assert!(plain(Cap::Convert, json!({ "audio": "/a.wav" })).unwrap().contains("voice"));
@@ -301,6 +303,25 @@ fn tool_job_seedvr2_and_rife_through_comfyui_values_clamped() {
             .unwrap();
     assert_eq!((rife.op, rife.multiplier), ("interpolate", 2));
     assert_eq!(rife.comfy.unwrap().files["interp"], "/m/rife-426/frame_interpolation/rife_v4.26.safetensors");
+}
+
+#[test]
+fn tool_job_trellis2_its_files_and_birefnets_values_clamped() {
+    let w = place();
+    let ask = |p| tool_job(entry("trellis-2"), &input(json!({ "image": "/a.png" })), &params(p), 7, &w).unwrap();
+    let j = ask(json!({}));
+    assert_eq!((j.op, j.source.as_str(), j.faces, j.texture, j.seed), ("mesh", "/a.png", 200_000, 2048, 7));
+    let files = j.comfy.unwrap().files;
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["clip_vision", "color_vae", "cutout", "unet", "vae"]
+    );
+    assert_eq!(files["cutout"], "/m/birefnet/background_removal/birefnet.safetensors");
+    let j = ask(json!({ "faces": 9e9, "texture": 3000 }));
+    assert_eq!((j.faces, j.texture), (500_000, 4096));
+    let j = ask(json!({ "faces": 1, "texture": 1 }));
+    assert_eq!((j.faces, j.texture), (5_000, 1024));
+    assert_eq!(entry("trellis-2").tasks, [Cap::Mesh]);
 }
 
 #[test]

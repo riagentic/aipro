@@ -129,6 +129,8 @@ str_enum! {
         ImageColorize = "image.colorize",
         /// image → the same image, bigger and sharper
         ImageUpscale = "image.upscale",
+        /// a picture of one thing → a textured 3D model of it
+        ImageMesh = "image.mesh",
         /// prompt → video
         VideoGenerate = "video.generate",
         /// image (+ prompt) → video that starts from it
@@ -175,6 +177,7 @@ str_enum! {
         Colorize = "colorize",
         Upscale = "upscale",
         Interpolate = "interpolate",
+        Mesh = "mesh",
         Convert = "convert",
         Forecast = "forecast",
     }
@@ -462,7 +465,7 @@ pub struct Input {
     /// image.* · video.* · audio.effects: what to keep out
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative: Option<String>,
-    /// vision.read · image.edit · image.colorize · image.upscale · video.animate (first frame) ·
+    /// vision.read · image.edit · image.colorize · image.upscale · image.mesh · video.animate (first frame) ·
     /// video.talk (the face)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
@@ -819,6 +822,7 @@ str_enum! {
         Ambience = "ambience",
         Upscale = "upscale",
         Interpolate = "interpolate",
+        Mesh = "mesh",
     }
 }
 

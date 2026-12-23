@@ -16,6 +16,7 @@ export type TaskId =
   | "image.edit" // image + prompt → that image changed
   | "image.colorize" // black-and-white image → colour image
   | "image.upscale" // image → the same image, bigger and sharper
+  | "image.mesh" // a picture of one thing → a textured 3D model of it (GLB)
   | "video.generate" // prompt → video
   | "video.animate" // image (+ prompt) → video that starts from it
   | "video.talk" // face image + spoken audio → that face speaking
@@ -46,6 +47,7 @@ export type Cap =
   | "colorize"
   | "upscale"
   | "interpolate"
+  | "mesh"
   | "convert"
   | "forecast";
 
@@ -198,7 +200,7 @@ export type Input = {
   labels?: string[]; // text.classify
   prompt?: string; // image.* · video.* · audio.*
   negative?: string; // image.* · video.* · audio.effects: what to keep out
-  image?: string; // vision.read · image.edit · image.colorize · image.upscale · video.animate (first frame) · video.talk (the face)
+  image?: string; // vision.read · image.edit · image.colorize · image.upscale · image.mesh · video.animate (first frame) · video.talk (the face)
   audio?: string; // speech.transcribe · speech.convert (what is said) · video.talk (the spoken line)
   video?: string; // video.colorize · video.upscale · video.interpolate · audio.effects (sound for this clip)
   lyrics?: string; // audio.music
@@ -494,7 +496,8 @@ export type ModelSpec = {
     | "voice"
     | "ambience"
     | "upscale"
-    | "interpolate";
+    | "interpolate"
+    | "mesh";
   /**
    * False only for models that ship trained-in content restrictions. Marked
    * honestly: most video and speech models impose none, so hiding them behind

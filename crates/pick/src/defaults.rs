@@ -69,6 +69,7 @@ pub const RECOMMENDED: &[(TaskId, &str)] = &[
     (TaskId::ImageUpscale, "media/seedvr2-7b"),
     (TaskId::VideoUpscale, "media/seedvr2-7b"),
     (TaskId::VideoInterpolate, "media/rife-426"),
+    (TaskId::ImageMesh, "media/trellis-2"),
     // Zero-shot: no training on the user's data; 120M, on the CPU.
     (TaskId::DataForecast, "forecast/chronos-2"),
 ];

@@ -428,13 +428,16 @@ pub fn speech_job(e: &Entry, input: &Input, p: &Params, w: &Where, is_file: bool
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolJob {
-    /// upscale · interpolate
+    /// upscale · interpolate · mesh
     pub op: &'static str,
     pub source: String,
     pub video: bool,
     #[serde(serialize_with = "num")]
     pub scale: f64,
     pub multiplier: u64,
+    /// A 3D model's triangles, and the side of its textures in pixels.
+    pub faces: u64,
+    pub texture: u64,
     pub max_pixels: u64,
     pub seed: i64,
     pub out: String,
@@ -443,17 +446,24 @@ pub struct ToolJob {
     pub comfy: Option<Comfy>,
 }
 
-/// An upscale or a frame interpolation (ComfyUI): the file in, the result out. `scale` 1–4 (the engine
-/// lowers it to keep the result within 4K); `multiplier` 2–8.
+/// An upscale, a frame interpolation or a 3D model (ComfyUI): the file in, the result out. `scale` 1–4 (the engine
+/// lowers it to keep the result within 4K); `multiplier` 2–8; `faces` 5 000–500 000;
+/// `texture` 1024, 2048 or 4096: the next one up.
 pub fn tool_job(e: &Entry, input: &Input, p: &Params, seed: i64, w: &Where) -> Result<ToolJob, String> {
     let spec = spec_of(e);
     let clamp = |v: f64, lo: f64, hi: f64| hi.min(lo.max(v));
     Ok(ToolJob {
-        op: if spec.spec.role == Some(ModelRole::Interpolate) { "interpolate" } else { "upscale" },
+        op: match spec.spec.role {
+            Some(ModelRole::Interpolate) => "interpolate",
+            Some(ModelRole::Mesh) => "mesh",
+            _ => "upscale",
+        },
         source: input.video.clone().or_else(|| input.image.clone()).unwrap_or_default(),
         video: given(&input.video),
         scale: clamp(num_or(p.get("scale"), 2.0), 1.0, 4.0),
         multiplier: clamp(num_or(p.get("multiplier"), 2.0), 2.0, 8.0).round() as u64,
+        faces: clamp(num_or(p.get("faces"), 200_000.0), 5_000.0, 500_000.0).round() as u64,
+        texture: (clamp(num_or(p.get("texture"), 2048.0), 1024.0, 4096.0) as u64).next_power_of_two(),
         max_pixels: spec.spec.max_pixels,
         seed,
         out: w.out.clone(),

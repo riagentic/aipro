@@ -4,7 +4,7 @@ One local service that runs AI models for every app on the machine. An app says 
 (`text.chat`, `image.generate`, `speech.say` …); aipro picks the model, downloads it, finds room on
 the GPUs, queues the work fairly between apps and streams the answer.
 
-- Text, vision, images, video, speech, music, sound effects, colorizing and forecasts.
+- Text, vision, images, video, speech, music, sound effects, colorizing, 3D models and forecasts.
 - Engines: llama.cpp, Basalt, Strata, TensorFold, whisper.cpp, ComfyUI/diffusers, ACE-Step; also
   models served by Ollama and LM Studio.
 - aio apps call it as a peer; anything else through OpenAI's API at `http://127.0.0.1:7844/v1`.

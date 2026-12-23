@@ -3,6 +3,13 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/): before 1.0.0 a minor version may break things.
 
+## [Unreleased]
+
+### Added
+
+- `image.mesh`: a picture of one thing into a textured 3D model (GLB), on TRELLIS.2 4B through
+  ComfyUI; a 14 GB download on first use. Short of GPU memory it makes a coarser mesh.
+
 ## [0.2.118] - 2026-12-22
 
 The first tagged release: the Rust port of aipro, on aio-rs 0.8.3. It opens the same home and
