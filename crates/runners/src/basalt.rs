@@ -112,15 +112,16 @@ pub static MODELS: [BasaltModel; 3] = [
         // 13 global layers grow with the context, the 39 window rings do not.
         kv: "int8",
         // Basalt's own refusals at 4 slots: 2,887 MiB at 131,072, 5,539 at
-        // 524,288 — 7,072 B a token over a 2,003 MiB floor.
+        // 524,288 — 7,072 B a token over a 2,003 MiB floor (text only).
         kv_tok_b: 7_072,
-        // 512K at 4 requests at once (the user's pick): 23,433 MiB, ~0.5 GiB
+        // 512K at 4 requests at once (the user's pick): 23,662 MiB, ~0.3 GiB
         // short of the headless card's ~23,970 free, so it has that card alone.
         ctx: 524_288,
         // Dense: weights, drafter and graphs (17,194 MiB: a 24,467 MiB card
         // with 3,728 used offered 2,845 past them and the 700 reserve) and
-        // the 4 slots' windows (the 2,003 MiB floor).
-        resident_b: (17_194 + 2_003) * MIB,
+        // the 4 slots' windows (the 2,003 MiB floor, and the 229 MiB more it
+        // asked for with image input on, 2026-12-23).
+        resident_b: (17_194 + 2_232) * MIB,
         hybrid_floor_b: None,
         // Basalt's page-locked checkpoint pool (4 GiB), the server, and the
         // vision tower waiting in page-locked RAM (~1.6 GiB: the pack less
@@ -320,10 +321,10 @@ mod tests {
         ] {
             assert!(basalt_model(f).is_none(), "{f}");
         }
-        // 19,197 + 524,288 × 7,072 B + 700 MiB: 23,433 MiB, on the headless card's ~23,970 free
-        assert_eq!(basalt_need_b(m), 23_433 * MIB);
+        // 19,426 + 524,288 × 7,072 B + 700 MiB: 23,662 MiB, on the headless card's ~23,970 free
+        assert_eq!(basalt_need_b(m), 23_662 * MIB);
         assert_eq!(basalt_plan(m, &[20 * GB], 100 * GB), None, "no GPU + RAM for a dense model");
-        let p = basalt_plan(m, &[23 * GB, 20 * GB], 100 * GB).unwrap();
+        let p = basalt_plan(m, &[23_972 * MIB, 20 * GB], 100 * GB).unwrap();
         assert_eq!((p.vram_b, p.hybrid), (vec![basalt_need_b(m), 0], false));
         let a = basalt_args(m, "/b/packs/p.basalt", "1", 0, false, 9);
         assert_eq!(

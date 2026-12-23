@@ -898,6 +898,11 @@ async fn try_start(
                 Some(l) if !why.contains("serve --parallel") => format!("{why}: {l}"),
                 _ => why,
             };
+            // Its own check found less room than planned (another process grew meanwhile): "not
+            // now", as the referee says it, so it waits or its stand-in serves.
+            if own.is_some() && why.contains("MiB available") {
+                return Err(format!("busy: {why}"));
+            }
             let lines: Vec<&str> = log.iter().map(String::as_str).collect();
             return Ok(Err((if own.is_some() { None } else { fault_of(&lines) }, why))); // places itself: no ladder
         }
