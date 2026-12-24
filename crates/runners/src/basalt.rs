@@ -19,6 +19,12 @@
 //!   chat 58.8 / 169.2 / 73.6 tok/s against llama.cpp's 41.4 / 169.4 / 52.2
 //!   (UD-Q4_K_XL with its DFlash 2 GGUF), and prompts read 2.3-3.5x faster
 //!   (2,302-3,536 tok/s against 1,005-1,145, 15K and 75K tokens).
+//! - Basalt v0.11.0 (2026-12-23): Muse Glimmer verifies up to 32 repeated
+//!   rows / 64 of a series (`--spec 16`), Qwen4-35B-A3B takes `--spec 32` on
+//!   one card with one slot (structured JSON 1,456 → 2,336 tok/s on an RTX
+//!   5090) while `--spec` stays 8 by default, and `--ram-reserve-mib` guards
+//!   host RAM. aipro sets Qwen4's wider window, keeps the default elsewhere,
+//!   and asks for Basalt's 2,048 MiB RAM reserve.
 
 use std::sync::LazyLock;
 
@@ -55,10 +61,14 @@ pub struct BasaltModel {
     mmap_experts: bool,
     /// Engine flags it always takes.
     args: &'static [&'static str],
+    /// Draft verification window (`--spec`), when it differs from Basalt's default.
+    spec: Option<u32>,
 }
 
 /// Basalt's own floor for graphs and scratch, on top of the user's reserve.
 const SCRATCH_MIB: u64 = 700;
+/// Basalt's default RAM kept free for the system (`--ram-reserve-mib`).
+pub const RAM_FLOOR_MIB: u64 = 2_048;
 
 pub static MODELS: [BasaltModel; 3] = [
     BasaltModel {
@@ -76,6 +86,7 @@ pub static MODELS: [BasaltModel; 3] = [
         hybrid_ram_b: 1_100_000_000,
         mmap_experts: false,
         args: &[],
+        spec: None,
     },
     BasaltModel {
         title: "Qwen4-35B-A3B",
@@ -101,13 +112,16 @@ pub static MODELS: [BasaltModel; 3] = [
         // The n-gram table's rows from RAM, not the SSD; image input on
         // (`dynamic` borrows expert slots only while it reads an image).
         args: &["--ple-io", "ram", "--vision", "dynamic"],
+        // v0.11.0: one card, one slot verifies up to 32 rows; greedy output is unchanged.
+        spec: Some(32),
     },
     BasaltModel {
         title: "Muse Glimmer 1.5 30B",
         // Meta's NVFP4 release, bit for bit (`jesdga/Muse-Glimmer-1.5-
         // Basalt`), listed as itself; the Q4 GGUF is a model of its own, on
         // llama.cpp with its DFlash 2 GGUF (the fallback where Basalt can't run).
-        files: r"(?i-u)^Muse-Glimmer-1\.5-30B-NVFP4\.basalt$",
+        // v0.11.0 also runs the denser MXFP8 pack from Meta's BF16 weights.
+        files: r"(?i-u)^Muse-Glimmer-1\.5-30B-(NVFP4|MXFP8)\.basalt$",
         // int8: Basalt's measured default (top-1 93.09% against BF16); the
         // 13 global layers grow with the context, the 39 window rings do not.
         kv: "int8",
@@ -132,6 +146,7 @@ pub static MODELS: [BasaltModel; 3] = [
         // Images and video: `dynamic` is its only mode; the tower streams into
         // the prompt path's buffers per request, so no VRAM at rest.
         args: &["--max-running", "4", "--vision", "dynamic"],
+        spec: None,
     },
 ];
 
@@ -195,14 +210,26 @@ pub fn basalt_args(m: &BasaltModel, pack: &str, gpu: &str, reserve_b: u64, hybri
     let mut a: Vec<String> =
         ["serve", pack, "--gpu", gpu, "--kv", m.kv, "--max-context", &m.ctx.to_string()].map(String::from).into();
     a.extend(m.args.iter().map(|s| s.to_string()));
+    if let Some(n) = m.spec {
+        a.extend(["--spec".into(), n.to_string()]);
+    }
     // An agent's `max_tokens` past the context's end is shortened to fit, not refused with a 400.
     a.push("--fit-max-tokens".into());
     if m.mmap_experts && !hybrid {
         a.push("--mmap-experts".into());
     }
     a.extend(
-        ["--vram-reserve-mib", &reserve.to_string(), "--host", "127.0.0.1", "--port", &port.to_string()]
-            .map(String::from),
+        [
+            "--vram-reserve-mib",
+            &reserve.to_string(),
+            "--ram-reserve-mib",
+            &RAM_FLOOR_MIB.to_string(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ]
+        .map(String::from),
     );
     a
 }
@@ -235,6 +262,7 @@ mod tests {
             [at(&a, "--gpu"), at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--vram-reserve-mib"), at(&a, "--port")],
             ["1", "fp16", "65536", "4796", "9"] // its 700 MiB scratch + the user's reserve
         );
+        assert_eq!(at(&a, "--ram-reserve-mib"), "2048"); // Basalt's host RAM floor
         assert!(!a.iter().any(|x| x == "--gpu-mode" || x == "--mmap-experts")); // one card, its RAM copy
     }
 
@@ -279,7 +307,8 @@ mod tests {
         let a = basalt_args(m, PACK, "1", 0, p.hybrid, 9);
         assert_eq!([at(&a, "--gpu"), at(&a, "--kv"), at(&a, "--max-context")], ["1", "int8", "131072"]);
         assert!(a.iter().any(|x| x == "--mmap-experts") && a.iter().any(|x| x == "--fit-max-tokens"));
-        assert_eq!([at(&a, "--ple-io"), at(&a, "--vision")], ["ram", "dynamic"]);
+        assert_eq!([at(&a, "--ple-io"), at(&a, "--vision"), at(&a, "--spec")], ["ram", "dynamic", "32"]);
+        assert_eq!(at(&a, "--ram-reserve-mib"), "2048");
         assert!(!a.iter().any(|x| x == "--gpu-mode")); // never a split: slower than one card
     }
 

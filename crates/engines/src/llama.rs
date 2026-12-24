@@ -33,11 +33,14 @@ use aipro_runners::fitq::{
     fitq_need_b, fitq_pack, fitq_parallel, fitq_parallel_suggestion, fitq_plan, fitq_run, fitq_sees,
 };
 use aipro_runners::gguf::{GgufError, GgufHead, Layout, layout_of, parse_gguf};
-use aipro_runners::hw::{GB, reserve_of, usable_of, vram_usable};
+use aipro_runners::hw::{GB, reserve_of, usable_of};
 use aipro_runners::llama_plan::{
     Fault, Fit, MAX_TRIES, PARALLEL, Plan, fault_of, fits_gpus, full_b, load_pct, next_fit, plan, plan_args,
 };
-use aipro_runners::strata::{StrataModel, strata_args, strata_model, strata_need_b, strata_plan, strata_reserve_mib};
+use aipro_runners::strata::{
+    StrataModel, strata_args, strata_context_for, strata_model, strata_need_b_for, strata_pack_gb, strata_plan_for,
+    strata_reserve_mib,
+};
 use aipro_sched::engine::{EngineInfo, EngineState};
 use aipro_sched::plain::plain;
 use regex::Regex;
@@ -67,8 +70,8 @@ static BUILDS: LazyLock<PathBuf> =
     LazyLock::new(|| std::env::home_dir().unwrap_or_else(|| ".".into()).join(".llama-master/data/files/builds"));
 
 /// A model that may drive an agent asks for 512K tokens (agents send whole repos and work for
-/// hours): each engine takes the most it can (TensorFold and Strata 256K, a GGUF its trained
-/// window, llama.cpp's ladder halves it when it runs out of memory). It is loaded at that once and
+/// hours): each engine takes the most it can (TensorFold 256K, Strata up to 512K with rope
+/// scaling, a GGUF its trained window, llama.cpp's ladder halves it when it runs out of memory). It is loaded at that once and
 /// serves shorter asks as they come, never restarted for them. A default for a fixed-shape job
 /// (`keeps_small`: Hy-MT2, gemma-3) gets 16K: Hy-MT2 at 64K no longer fits one GPU, gemma-3 12B
 /// outgrows its estimate. A Basalt pack takes its own (`BasaltModel::ctx`, measured).
@@ -301,7 +304,11 @@ fn runner(
     if kind != Kind::Cuda && !is_basalt_pack(path) {
         return Runner::Llama;
     }
-    match (strata_model(path), basalt) {
+    // A file that only names a Strata pack (an unofficial quantisation of
+    // Inkling, or a fine-tune's stand-in) stays llama.cpp's: only a pack that
+    // is itself on disk is listed and run.
+    let strata = strata_model(path).filter(|m| strata_pack_gb(m).is_none() || path.ends_with(".strata"));
+    match (strata, basalt) {
         (Some(m), _) if strata_built => Runner::Strata(m),
         (_, Some(m)) => Runner::Basalt(m),
         _ => Runner::Llama,
@@ -317,7 +324,8 @@ fn blackwell(caps: &[(String, String)]) -> Vec<String> {
 /// [`runner`], its builds looked at only for the files they run.
 async fn runner_of(kind: Kind, path: &str, caps: &[(String, String)]) -> Runner {
     let cuda = kind == Kind::Cuda;
-    let strata = cuda && strata_model(path).is_some() && strata_built().await;
+    let strata_model_here = strata_model(path).filter(|m| strata_pack_gb(m).is_none() || path.ends_with(".strata"));
+    let strata = cuda && strata_model_here.is_some() && strata_built().await;
     let basalt = basalt_model(path).is_some() && basalt_built().await;
     let fitq = fitq_pack(path).is_some() && fitq_bin().await.is_some() && fitq_drafter(path).await.is_some();
     runner(kind, path, caps, strata, basalt, fitq)
@@ -511,6 +519,10 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
         untar(&tgz, &new).await?;
         tokio::fs::remove_file(&tgz).await.map_err(|e| format!("{}: {e}", tgz.display()))?;
     }
+    // GitHub's CUDA archives unpack under their own top-level folders
+    // (`llama-bNNNN/`, `cudart-llama-bNNNN-.../`): put their files together
+    // so the binary's `$ORIGIN` RUNPATH finds the runtime beside its libraries.
+    flatten_roots(&new);
     let e = |e: std::io::Error| format!("{}: {e}", dir.display());
     let _ = tokio::fs::remove_dir_all(&dir).await; // one that does not run, else it was used
     tokio::fs::create_dir_all(engine_dir().join("bin")).await.map_err(e)?;
@@ -518,6 +530,40 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
     let b = find_bin().await.ok_or_else(|| format!("llama.cpp {tag} installed but llama-server does not run here"))?;
     choose(Some(b.clone()));
     Ok(b)
+}
+
+/// Move the contents of the release archives' top-level `llama-*` and
+/// `cudart-*` folders into `dir`, merging them (the GPU runtime goes beside
+/// `libggml-cuda.so` so its `$ORIGIN` RUNPATH finds it). Best effort.
+fn flatten_roots(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let roots: Vec<PathBuf> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("llama-") || n.starts_with("cudart-")
+        })
+        .map(|e| e.path())
+        .collect();
+    for root in roots {
+        let Ok(inner) = std::fs::read_dir(&root) else { continue };
+        for e in inner.flatten() {
+            let to = dir.join(e.file_name());
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::create_dir_all(&to);
+                if let Ok(sub) = std::fs::read_dir(e.path()) {
+                    for f in sub.flatten() {
+                        let _ = std::fs::rename(f.path(), to.join(f.file_name()));
+                    }
+                }
+            } else {
+                let _ = std::fs::remove_file(&to);
+                let _ = std::fs::rename(e.path(), &to);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 static INSTALL: Flights<Bin, Progress> = Flights::new();
@@ -730,8 +776,16 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
     }
     let pool = pool()?;
     let l = if is_pack(&load.g.path) { None } else { layout_for(&load.g).await };
-    let base = ctx_for(&id, &load.g.path).min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
     let r = runner_of(load.b.kind, &load.g.path, &pool.caps()).await;
+    // llama.cpp is bounded by the GGUF's trained window; Strata and Basalt
+    // place and size themselves (Strata extends Flash-Next past 262,144 with
+    // rope scaling), so their own context rules have the last word.
+    let base = ctx_for(&id, &load.g.path);
+    let base = if r == Runner::Llama {
+        base.min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX))
+    } else {
+        base
+    };
     // The ladder's memory is llama.cpp's: Strata and Basalt place and size themselves, so a context
     // a past llama.cpp load had to shrink to does not apply to them.
     let was = if r == Runner::Llama { pool.fit(&id) } else { None };
@@ -938,14 +992,12 @@ async fn make_room(
             let planner = Planner { id, plan: &plan };
             ensure_room_on(fitq_need_b(sees), in_use, None, false, Some(&planner), Some(&cards)).await
         }
-        Runner::Strata(_) => {
-            let usable = {
-                let p = POLICY.read().unwrap_or_else(|e| e.into_inner());
-                vram_usable(&p.hw, &p.reserves)
-            };
+        Runner::Strata(m) => {
             let size_b = load.model.size_b;
-            let plan = move |free: &[u64], ram_b: u64| strata_plan(free, ram_b, size_b);
-            ensure_room_on(usable, in_use, None, true, Some(&Planner { id, plan: &plan }), None).await
+            let need_b = strata_need_b_for(m, size_b);
+            let m = (*m).clone();
+            let plan = move |free: &[u64], ram_b: u64| strata_plan_for(&m, free, ram_b, size_b);
+            ensure_room_on(need_b, in_use, None, true, Some(&Planner { id, plan: &plan }), None).await
         }
         Runner::Llama => {
             let need_b = l.map_or(vram_need(&load.model) as u64, |l| full_b(l, fit.ctx).saturating_add(adapter_b));
@@ -988,12 +1040,13 @@ async fn spawn(
             // the real folder: Strata's setup indexed that one, not a link
             let real = tokio::fs::canonicalize(&g.path).await.map_err(|e| format!("{}: {e}", g.path))?;
             let reserve = strata_reserve_mib(&nvidia().map(|x| reserve_of(x, &reserves)).collect::<Vec<_>>());
+            let ctx = strata_context_for(m, fit.ctx);
             let args = strata_args(&real.to_string_lossy(), m, fit.ctx, reserve, on, port);
             let runs = strata_work().await.join("serve/server.py").to_string_lossy().into_owned();
             let launcher = STRATA.join("llama-master-strata").to_string_lossy().into_owned();
             proc.start(&launcher, &args, Spawn { cwd: Some(STRATA.clone()), runs: Some(runs), ..Spawn::default() })
                 .await?;
-            Ok(fit.ctx)
+            Ok(ctx)
         }
         Runner::Basalt(m) => {
             let gpu = *on.first().ok_or("Basalt: no Blackwell card placed")?;
@@ -1221,16 +1274,20 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         // the context it starts with, as `start_server` works it out
         let known =
             if is_pack(&g.path) { None } else { lock(&KNOWN).get(&(g.path.clone(), g.size_b)).cloned().flatten() };
-        let base =
-            ctx_for(&id, &g.path).min(known.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX));
+        let base = ctx_for(&id, &g.path);
+        let base = if r == Runner::Llama {
+            base.min(known.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX))
+        } else {
+            base
+        };
         let past = if r == Runner::Llama { pool.fit(&id) } else { None };
         let would = past.map_or(base, |f| f.ctx.min(base));
-        let need_b = match r {
+        let need_b = match &r {
             Runner::Basalt(m) => basalt_need_b(m),
             Runner::Fitq => fitq_need_b(g.sees),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
-            Runner::Strata(_) => strata_need_b(g.size_b),
+            Runner::Strata(m) => strata_need_b_for(m, g.size_b),
             Runner::Llama => match known {
                 Some(l) => full_b(&l, would).saturating_add(past.map_or(0, |f| f.extra_b)),
                 None => need(g.size_b),
@@ -1437,7 +1494,7 @@ mod tests {
     fn contexts() {
         let agent = ["llama/Qwen3.8-27B-UD-Q4_K_XL", aipro_pick::defaults::MUSE_GLIMMER_GGUF];
         assert!(agent.iter().all(|id| ctx_for(id, "/m/x.gguf") == 524_288), "any agent model: its window clamps");
-        assert_eq!(ctx_for("llama/x", FLASH), 524_288, "Strata rounds it down to its 256K");
+        assert_eq!(ctx_for("llama/x", FLASH), 524_288, "Strata reaches 512K with rope scaling");
         assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384, "a fixed-shape job");
         assert_eq!(ctx_for("llama/Hy-MT2-30B-A3B-Q4_K_M", "/m/x.gguf"), 16_384, "translation, beside the others");
         assert_eq!(ctx_for("llama/x", INKLING), 65_536);
@@ -1569,6 +1626,23 @@ mod tests {
         // ...and kept: the same path and size answers again, though the file is gone
         std::fs::remove_file(&path).unwrap();
         assert!(rt.block_on(layout_for(&g(size))).is_some(), "a kept layout is read again from a file that has gone");
+    }
+
+    #[test]
+    fn release_archive_roots_are_flattened_together() {
+        let dir = std::env::temp_dir().join(format!("aipro-flatten-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("llama-b1/bin")).unwrap();
+        std::fs::write(dir.join("llama-b1/bin/llama-server"), b"server").unwrap();
+        std::fs::write(dir.join("llama-b1/libggml-cuda.so"), b"cuda").unwrap();
+        std::fs::create_dir_all(dir.join("cudart-llama-b1")).unwrap();
+        std::fs::write(dir.join("cudart-llama-b1/libcudart.so.12"), b"rt").unwrap();
+        flatten_roots(&dir);
+        assert!(dir.join("bin/llama-server").is_file());
+        assert!(dir.join("libggml-cuda.so").is_file());
+        assert!(dir.join("libcudart.so.12").is_file());
+        assert!(!dir.join("llama-b1").exists() && !dir.join("cudart-llama-b1").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

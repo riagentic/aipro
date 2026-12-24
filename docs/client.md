@@ -219,7 +219,7 @@ is refused — aipro manages loading.
     `tool_calls` and one `{ role: "tool", tool_call_id, content }` per
     answer, and ask again until `tool_calls` is empty.
   - Context, prompt and answer together: the most the model's engine takes
-    (TensorFold and Strata 256K, Basalt the pack's own, a GGUF its trained
+    (TensorFold 256K, Strata up to 512K, Basalt the pack's own, a GGUF its trained
     window, less when memory runs out); the translation and labelling
     defaults 16K.
     `GET /v1/models` says each row's `context_length` (a task: the model it
