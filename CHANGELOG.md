@@ -23,6 +23,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - Chats no longer wait forever when other programs hold part of the GPU: with no room for Muse
   Glimmer's Basalt pack, its GGUF serves them on llama.cpp.
+- Basalt finds CUDA 13's cuBLAS and cuBLASLt from the machine's toolkit or aipro's own download
+  instead of failing to load `libcublasLt.so.13`.
 
 ## [0.2.118] - 2026-12-22
 

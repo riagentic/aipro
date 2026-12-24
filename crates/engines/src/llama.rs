@@ -47,7 +47,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::acquire::entries;
-use crate::cublas::{cublas13, lib_path};
+use crate::cublas::{cublas13, cublas13_lib_path, lib_path};
 use crate::download::{download, downloading, fetch_entry, sha256_file, untar};
 use crate::engines::Engine;
 use crate::events::event;
@@ -1055,7 +1055,11 @@ async fn spawn(
             let args = basalt_args(m, &g.path, gpu, reserve, hybrid, port);
             let runs = BASALT.join(".venv/bin/python").to_string_lossy().into_owned();
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
-            proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), ..Spawn::default() }).await?;
+            // Basalt's prebuilt binary loads cuBLAS 13 dynamically (no CUDA toolkit in its
+            // RUNPATH): point the loader at the machine's cuBLAS 13 folder when it has one.
+            let env = cublas13_lib_path().map(|p| vec![("LD_LIBRARY_PATH".to_string(), p)]).unwrap_or_default();
+            proc.start(&cmd, &args, Spawn { cwd: Some(BASALT.clone()), runs: Some(runs), env, ..Spawn::default() })
+                .await?;
             Ok(m.ctx)
         }
         Runner::Fitq => {
