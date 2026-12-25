@@ -277,6 +277,10 @@ pub async fn run<B: BlobStore + Send + Sync + 'static>(ctx: RunCtx, blobs: Arc<B
     if let Some(p) = names_a_path(&ctx.input).filter(|_| ctx.remote) {
         return Err(format!("{p}: a path on this machine — upload the file and name it blob:<id>"));
     }
+    // the one param that is a path
+    if ctx.remote && ctx.params.contains_key("gemma") {
+        return Err("params gemma: a path on this machine — a remote app cannot name it".into());
+    }
     let own = engine_for(ctx.model.runtime.as_str());
     let (store, i) = (blobs.clone(), ctx.input.clone());
     let input = tokio::task::spawn_blocking(move || local_input(&*store, paths::home(), &i))

@@ -40,6 +40,10 @@ pub fn msg_of(m: &Value) -> Result<Msg, String> {
         .filter(|u| !u.is_empty())
         .map(String::from)
         .collect();
+    // this address takes no key: a path here would let any caller read a file
+    if images.iter().any(|u| !["data:", "http:", "https:"].iter().any(|s| u.starts_with(s))) {
+        return Err("image_url takes a data:, http: or https: URL".into());
+    }
     let role = match m.get("role").and_then(Value::as_str) {
         Some("developer") => "system",
         r => r.unwrap_or("user"),
