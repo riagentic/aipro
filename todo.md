@@ -5,6 +5,10 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 
 ## 📦 Release
 
+- [ ] Make the repository ready to publish on GitHub: audit, fix bugs, tune, polish; do not push
+  (asked 2026-12-25): audit fixes and docs done · waits for: the user (licence; is `todo.md` public)
+- [ ] `--update-runtimes`: newest llama.cpp, Strata, Basalt without recompiling aipro (asked
+  2026-12-25): how they work now, is it doable: answered · waits for: the user (build it?)
 - [ ] Push `main` and the `v0.2.118` tag (asked 2026-12-22: not yet) · waits for: the user
 - [ ] Choose a licence for the repository, then ship the libraries' notices with the bundle (found
   2026-12-22) · waits for: the user

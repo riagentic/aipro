@@ -9,10 +9,25 @@ use app::ui::cells::{broker, pool, remote};
 static TRAY: [Item; 4] =
     [Item::go("Overview", "/"), Item::go("Requests", "/requests"), Item::go("Tasks", "/tasks"), Item::SEPARATOR];
 
+const USAGE: &str = "## Command line
+
+usage: aipro [--help]
+
+environment:
+  AIPRO_HOME          data and models (default ~/.aipro)
+  AIPRO_OPENAI_PORT   OpenAI-compatible API on 127.0.0.1 (default 7844)
+  AIPRO_DOOR_PORT     door for other machines, off until turned on (default 7843)
+  AIPRO_STRATA_ROOT   a Strata build to run
+  AIPRO_BASALT_ROOT   a Basalt build to run
+  AIPRO_FITQ_BIN      a tensorfold-native to run
+  AIPRO_MUSIC_ROOT    an ACE-Step install for music
+  AIPRO_COLORIZE_ROOT a colorizer checkout
+";
+
 fn main() -> std::io::Result<()> {
     // Everything a client app needs, before anything starts (no window, no runtime, no lock).
     if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!("{}", include_str!("../../docs/client.md"));
+        print!("{}\n{USAGE}", include_str!("../../docs/client.md"));
         return Ok(());
     }
     // The door to other machines, started by aipro (app::door): its own app, no window.

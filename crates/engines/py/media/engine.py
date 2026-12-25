@@ -2942,8 +2942,8 @@ def _speak_xtts(text: str, model: dict[str, Any], job: str, speed: float):
     import numpy as np  # noqa: PLC0415
 
     _preload_nvidia_libs()
-    # CPML is a non-commercial licence with an agreement step. The app asks the
-    # user before downloading the model; this only records the answer.
+    # CPML is a non-commercial licence with an agreement step, accepted here for
+    # the user: README.md "Model licences" says so.
     os.environ.setdefault("COQUI_TOS_AGREED", "1")
     # coqui-tts 0.27.5 (the last release) imports a helper transformers 5
     # removed; off Apple silicon it was exactly `torch.isin`.
