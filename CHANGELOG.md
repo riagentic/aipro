@@ -15,6 +15,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Busy GPUs no longer refuse an Ollama, media or music model: idle models are unloaded, and what
   still does not fit goes to RAM (slower). Media and music need 6 GB free on one GPU for that.
   Speech-to-text runs on the CPU then.
+
+### Security
+
+- A remote app can no longer name a file on this machine through `params.gemma`.
+- The OpenAI address takes `image_url` as `data:`, `http:` or `https:` only, never a path.
+
+### Fixed
+
+- A model file named like `...gguf` is refused: cancelling its download could delete every model.
+- Fetching a LoRA keeps the same free disk space as fetching a model.
+- A damaged `remote-keys.json` or `catalog.json` is no longer overwritten by the next change.
+- Speech-to-text builds with CUDA when `nvcc` is on PATH.
 - Engines follow the latest releases: llama.cpp's newest build, Strata 0.2.42 (512K contexts for
   Flash-Next, Qwen3.6/Ornith, Gyro and Inkling families) and Basalt 0.11.0 (Qwen4's wider
   `--spec 32` window, Muse Glimmer's MXFP8 pack, the 2 GiB host RAM reserve).

@@ -108,9 +108,15 @@ pub fn cert_dir() -> String {
     aio::paths::tool_home().join("tls").display().to_string()
 }
 
-async fn read(path: &Path) -> Vec<Key> {
-    let text = tokio::fs::read_to_string(path).await.unwrap_or_default();
-    aio::serde_json::from_str(&text).unwrap_or_default()
+/// The keys on file. Err: a file that is there and cannot be read — never taken for none, which
+/// the next write would make true.
+async fn read(path: &Path) -> Result<Vec<Key>, String> {
+    let e = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => aio::serde_json::from_str(&text).map_err(|x| e(&x)),
+        Err(x) if x.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(x) => Err(e(&x)),
+    }
 }
 
 /// Read and written by its owner alone.
@@ -136,7 +142,7 @@ fn shown(keys: Vec<Key>) -> Vec<RemoteApp> {
 
 /// The remote apps that hold a key (never the hashes).
 pub async fn remote_apps() -> Vec<RemoteApp> {
-    shown(read(&aipro_io::paths::remote_keys()).await)
+    shown(read(&aipro_io::paths::remote_keys()).await.unwrap_or_default())
 }
 
 /// Keep `app`'s key, by its hash (the key itself never reaches aipro). A second key for the same
@@ -149,7 +155,7 @@ async fn issue_at(path: &Path, app: String, hash: String, at: u64) -> Result<Vec
     if let Some(no) = bad_name(&app) {
         return Err(no);
     }
-    let mut keys: Vec<Key> = read(path).await.into_iter().filter(|k| k.app != app).collect();
+    let mut keys: Vec<Key> = read(path).await?.into_iter().filter(|k| k.app != app).collect();
     keys.push(Key { app, hash, at });
     write(path, &keys).await?;
     Ok(shown(keys))
@@ -161,7 +167,7 @@ pub async fn revoke(app: String) -> Result<Vec<RemoteApp>, String> {
 }
 
 async fn revoke_at(path: &Path, app: String) -> Result<Vec<RemoteApp>, String> {
-    let keys: Vec<Key> = read(path).await.into_iter().filter(|k| k.app != app).collect();
+    let keys: Vec<Key> = read(path).await?.into_iter().filter(|k| k.app != app).collect();
     write(path, &keys).await?;
     Ok(shown(keys))
 }
@@ -196,9 +202,12 @@ mod tests {
         assert!(!text.contains(&a) && text.contains(&hash_key(&a)), "the hash, never the key");
         // A new key for the same app replaces its first.
         issue_at(&path, "isay@laptop".into(), hash_key(&c), 3).await.unwrap();
-        let keys = read(&path).await;
+        let keys = read(&path).await.unwrap();
         assert_eq!((app_of(&keys, &a), app_of(&keys, &c).as_deref()), (None, Some("isay@laptop")));
         assert_eq!(revoke_at(&path, "isay@laptop".into()).await.unwrap(), [RemoteApp { app: "gn@desk".into(), at: 2 }]);
-        assert_eq!(app_of(&read(&path).await, &c), None, "revoked");
+        assert_eq!(app_of(&read(&path).await.unwrap(), &c), None, "revoked");
+        std::fs::write(&path, "[,]").unwrap();
+        assert!(issue_at(&path, "isay@laptop".into(), hash_key(&a), 4).await.is_err(), "damaged: not none");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[,]", "and not written over");
     }
 }

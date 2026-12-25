@@ -129,6 +129,15 @@ static VAD: LazyLock<Regex> = LazyLock::new(|| re("(?i)silero|vad"));
 /// The entry for `f` of `repo`: its engine from the file, its shards and vision adapter (GGUF) or
 /// voice config (Piper) as companions.
 pub fn entry_of(repo: &str, f: &HfFile, files: &[HfFile]) -> Result<Entry, String> {
+    let e = engine_entry(repo, f, files)?;
+    // the id names a folder that a cancelled download deletes: never one above or at the store
+    if e.id.is_empty() || e.id.starts_with('.') || e.id.contains('/') {
+        return Err(format!("{}: not a usable model name", f.path));
+    }
+    Ok(e)
+}
+
+fn engine_entry(repo: &str, f: &HfFile, files: &[HfFile]) -> Result<Entry, String> {
     let name = base(&f.path);
     if f.path == DIFFUSERS {
         return pipeline_of(repo, files);

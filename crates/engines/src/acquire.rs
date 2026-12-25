@@ -23,8 +23,19 @@ static ADDED: Mutex<Option<Vec<Entry>>> = Mutex::new(None);
 /// aipro's own list, then the models apps added.
 pub async fn entries() -> Vec<Entry> {
     if lock(&ADDED).is_none() {
-        let read = tokio::fs::read_to_string(file()).await.ok();
-        let added: Vec<Entry> = read.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let added = match tokio::fs::read_to_string(file()).await {
+            // a damaged list is set aside, not written over by the next model added
+            Ok(s) => match serde_json::from_str(&s) {
+                Ok(list) => list,
+                Err(e) => {
+                    let bad = file().with_extension("json.bad");
+                    eprintln!("aipro: {}: {e}; kept as {}", file().display(), bad.display());
+                    _ = tokio::fs::rename(file(), bad).await;
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
         lock(&ADDED).get_or_insert(added);
     }
     CATALOG.iter().chain(lock(&ADDED).iter().flatten()).cloned().collect()

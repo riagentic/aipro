@@ -13,6 +13,7 @@ use aipro_io::paths::{self, store_changed};
 use aipro_media::catalog::{Engine, Entry, MediaSpec};
 use aipro_media::checkpoint::{checkpoint_id, checkpoint_spec, fingerprint_checkpoint};
 use aipro_media::lora::{BUILTIN_LORAS, LoraInfo, fingerprint, parse_lora_source};
+use aipro_pick::acquire::cant_store;
 use regex::Regex;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -257,6 +258,11 @@ async fn fetch_lora(url: String, dir: PathBuf, dest: PathBuf, got: Say<(u64, u64
     let total = res.content_length().unwrap_or(0);
     if total > MAX_LORA_BYTES {
         return Err(format!("{:.1} GB is too large for a LoRA — that looks like a checkpoint", total as f64 / 1e9));
+    }
+    let (free, size) = crate::acquire::disk().await?;
+    // an unsaid length may be as large as a LoRA gets
+    if let Some(no) = cant_store(if total > 0 { total } else { MAX_LORA_BYTES }, free, size) {
+        return Err(no);
     }
     let part = PathBuf::from(format!("{}.part", dest.display()));
     let body = async {

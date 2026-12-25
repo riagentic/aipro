@@ -28,6 +28,7 @@ use crate::engines::Engine;
 use crate::flight::{Flights, Say};
 use crate::room::ensure_room;
 use crate::run::{Progress, RunCtx};
+use crate::tool;
 use crate::worker::{Undo, once, store_of};
 use crate::{BoxFut, LOOPBACK, exists, lock, now_ms, on_path};
 
@@ -62,14 +63,23 @@ async fn install(say: Say<Progress>) -> Result<String, String> {
         let clone = ["clone", "--depth", "1", "https://github.com/ggml-org/whisper.cpp", &s];
         once("whisper-build", "git", &clone, None, 3).await?;
     }
-    let nvcc = exists("/usr/local/cuda/bin/nvcc").await && exists("/proc/driver/nvidia").await;
+    // NVIDIA's own toolkit folder, else a distribution's on PATH
+    let own = "/usr/local/cuda/bin/nvcc";
+    let compiler = if exists(own).await {
+        Some(own)
+    } else {
+        let on_path = tool("nvcc", &["--version"], std::time::Duration::from_secs(10)).await;
+        on_path.is_some_and(|o| o.status.success()).then_some("nvcc")
+    };
+    let compiler = compiler.filter(|_| Path::new("/proc/driver/nvidia").exists());
+    let nvcc = compiler.is_some();
     let note = format!("building whisper.cpp ({}) — a few minutes, once", if nvcc { "CUDA" } else { "CPU" });
     say(Progress::new("install", None, Some(note)));
     let mut cfg = vec!["-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DWHISPER_BUILD_TESTS=OFF"];
     cfg.push("-DBUILD_SHARED_LIBS=OFF"); // one self-contained program: the sources can go
-    if nvcc {
-        cfg.extend(["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native"]);
-        cfg.push("-DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc");
+    let pick = compiler.map(|c| format!("-DCMAKE_CUDA_COMPILER={c}"));
+    if let Some(pick) = &pick {
+        cfg.extend(["-DGGML_CUDA=ON", "-DCMAKE_CUDA_ARCHITECTURES=native", pick]);
     }
     once("whisper-build", "cmake", &cfg, Some(src.clone()), 3).await?;
     let build = ["--build", "build", "-j", "--config", "Release", "--target", "whisper-server"];

@@ -58,6 +58,13 @@ fn also(e: &Entry) -> Vec<&str> {
 }
 
 #[test]
+fn a_name_that_would_leave_its_folder_is_no_model() {
+    for name in ["...gguf", ".gguf", "..gguf"] {
+        assert!(entry_of("o/x", &f(name, 1), &[]).unwrap_err().contains("not a usable"), "{name}");
+    }
+}
+
+#[test]
 fn entry_of_gguf_with_its_vision_adapter_f16_and_shards() {
     let r = repo();
     let e = entry_of("org/M", &r[1], &r).unwrap();
