@@ -11,9 +11,7 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 - [ ] Push `main` and the `v0.2.118` tag (asked 2026-12-22: not yet) · waits for: the user
 - [ ] Next release (asked 2026-12-27): fold the todo-only and follow-up commits after `v0.2.118`, join
   the changelog's two "Fixed" lists, tag · waits for: the `runtimes` branch on `main`
-- [ ] XTTS is non-commercial and its terms are accepted without asking (found 2026-12-22): keep it
-  as a default or by name only (the two sessions heard different answers); add Supertonic 3, a
-  Czech voice that allows business use (OpenRAIL-M)? · waits for: the user
+- [ ] A Czech voice as good as XTTS or better that allows business use (asked 2026-12-27) · in progress
 
 ## 🧠 Models and engines
 

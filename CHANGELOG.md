@@ -18,6 +18,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   still does not fit goes to RAM (slower). Media and music need 6 GB free on one GPU for that.
   Speech-to-text runs on the CPU then.
 
+- XTTS v2, a voice for non-commercial use only, runs only for an app that names it
+  (`media/xtts-v2`). Czech speech is Piper's otherwise; copying a voice in Czech needs XTTS by name.
 - An app gone for a minute (crashed, closed) has its queued requests cancelled: they no longer run
   for nobody, up to a day later.
 - `aipro --update-runtimes`: the newest llama.cpp, Basalt and Strata without rebuilding aipro.

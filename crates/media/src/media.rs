@@ -61,9 +61,9 @@ const CONVERTS: &[&str] = &["chatterbox-mtl"];
 /// Image models that also change a given picture.
 const EDITS: &[&str] = &["qwen-image-21"];
 
-/// Served only when an app names them: an adult-tuned model, and lip-sync (it needs a spoken line — not
-/// what a plain "video" means).
-const BY_NAME: &[&str] = &["kroma"];
+/// Served only when an app names them: an adult-tuned model, a voice for non-commercial use only, and
+/// lip-sync (it needs a spoken line — not what a plain "video" means).
+const BY_NAME: &[&str] = &["kroma", "xtts-v2"];
 
 /// Voices by quality: the most natural, the many-language one, one small voice per language.
 fn voice_tier(pipeline: &str) -> Quality {

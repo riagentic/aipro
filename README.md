@@ -46,8 +46,8 @@ Strata, delete `engines/<name>/current` to go back to your own build.
 ## Model licences
 
 aipro downloads models on demand and does not ask about their terms. Read them before any
-commercial use. Non-commercial among the defaults or built-ins: XTTS v2 (Czech speech, CPML,
-accepted for you), Qwen-Image 2.1 (image editing), MMAudio (sound effects), MMS voices. Video
+commercial use. Non-commercial among the defaults or built-ins: XTTS v2 (Czech speech, CPML;
+only for an app that names it, which accepts its terms), Qwen-Image 2.1 (image editing), MMAudio (sound effects), MMS voices. Video
 models such as LTX, Hunyuan and Krea have their own community licences.
 
 ## Build

@@ -287,10 +287,14 @@ fn choose<'a>(need: &Need, ctx: &Ctx<'a>, fit_b: u64) -> Pick<'a> {
                 have.push(l);
             }
         }
+        // One that does, but is never picked by itself (XTTS): the caller may name it.
+        let named =
+            ctx.models.iter().find(|m| m.by_name == Some(true) && serves(m, task) && m.ready && speaks(m, lang));
         return Err(unsupported(format!(
-            "no \"{t}\" model here speaks \"{}\" (have: {})",
+            "no \"{t}\" model here speaks \"{}\" (have: {}){}",
             lang.unwrap_or(""),
-            have.join(", ")
+            have.join(", "),
+            named.map_or(String::new(), |m| format!(" — {} does, by name only", m.id))
         )));
     }
     let want = need.quality.unwrap_or(Quality::Normal);

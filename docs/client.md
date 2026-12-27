@@ -96,7 +96,7 @@ am peer aipro --types=src/peers/aipro.ts   # saves aipro's types into YOUR app
   `strict: true` whenever your params are tuned for that model (steps,
   LoRAs, `quant`) — a fallback model would run them badly.
 - `byName` models (`models()`) are never a plain task's pick: the user's own
-  checkpoints, adult-tuned models — ask for them by id (lip-sync: the
+  checkpoints, adult-tuned models, XTTS — ask for them by id (lip-sync: the
   `video.talk` task).
 - `priority`: `"interactive"` (default) or `"background"`.
 - `ai.capabilities()` → `[{ task, label, about, takes, gives, qualities,
@@ -245,8 +245,10 @@ is refused — aipro manages loading.
   `voice` names a Kokoro voice ("af_heart", "bf_emma" …); leave it out for
   the language's default. No voice for the language → `unsupported`, with the
   languages there are. Normal speech runs on the CPU: no GPU memory.
-  `quality: "best"` → Chatterbox (23 languages) or XTTS (17, with Czech) on
-  the GPU; `voice` = a short WAV of someone speaking → that voice.
+  `quality: "best"` → Chatterbox (23 languages, no Czech) on the GPU;
+  `voice` = a short WAV of someone speaking → that voice. XTTS (17, with
+  Czech) is for non-commercial use, so only by name: `model: "media/xtts-v2"`.
+  Naming it accepts its licence (CPML).
 
 ### Images, video, sound — the media engine (NVIDIA GPU)
 

@@ -478,9 +478,26 @@ fn a_by_name_model_is_never_a_plain_tasks_pick_unless_pinned() {
     assert_eq!(pick(&cap(Cap::Image), &pinned).unwrap().model.id, ck.id);
     let by_name = |id| entry(id).media.as_ref().unwrap().by_name;
     assert!(by_name("kroma") == Some(true) && by_name("echomimic-v3") == Some(true));
+    assert_eq!(by_name("xtts-v2"), Some(true), "non-commercial: only for an app that asks for it");
     let tiers: Vec<_> =
         ["chatterbox-mtl", "xtts-v2", "mms-deu"].map(|id| entry(id).media.as_ref().unwrap().tier).into();
     assert_eq!(tiers, [Best, Normal, Low]);
+}
+
+/// Copying a voice in Czech: only XTTS can, and it is never picked by itself. The refusal names it.
+#[test]
+fn a_language_only_a_by_name_voice_speaks_is_refused_naming_it() {
+    let speaks = |id, langs: &[&str]| Model {
+        langs: Some(langs.iter().map(|l| l.to_string()).collect()),
+        ..media(id, Cap::Speech)
+    };
+    let ms = [speaks("chatterbox-mtl", &["en"]), Model { by_name: Some(true), ..speaks("xtts-v2", &["en", "cs"]) }];
+    let clone = |lang: &str| Need { lang: Some(lang.into()), ..task(TaskId::SpeechClone) };
+    assert_eq!(pick(&clone("en"), &media_ctx(&ms)).unwrap().model.id, ms[0].id);
+    let no = pick(&clone("cs"), &media_ctx(&ms)).unwrap_err().reason;
+    assert!(no.ends_with(&format!("(have: en) — {} does, by name only", ms[1].id)), "{no}");
+    let asked = Need { model: Some(ms[1].id.clone()), ..clone("cs") };
+    assert_eq!(pick(&asked, &media_ctx(&ms)).unwrap().model.id, ms[1].id);
 }
 
 // ── tests/engine.test.ts ──────────────────────────────────────────────
