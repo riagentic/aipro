@@ -11,8 +11,9 @@ static TRAY: [Item; 4] =
 
 const USAGE: &str = "## Command line
 
-usage: aipro [--help] [--update-runtimes]
+usage: aipro [--help] [--licences] [--update-runtimes]
 
+  --licences           the licences of aipro and of the software in it
   --update-runtimes    newest llama.cpp, Basalt and Strata, then exit
 
 environment:
@@ -26,11 +27,21 @@ environment:
   AIPRO_COLORIZE_ROOT a colorizer checkout
 ";
 
+/// Print `text`; a reader that stops early (`| head`) is no error.
+fn show(text: &str) -> std::io::Result<()> {
+    match std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e),
+        _ => Ok(()),
+    }
+}
+
 fn main() -> std::io::Result<()> {
     // Everything a client app needs, before anything starts (no window, no runtime, no lock).
     if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
-        print!("{}\n{USAGE}", include_str!("../../docs/client.md"));
-        return Ok(());
+        return show(&format!("{}\n{USAGE}", include_str!("../../docs/client.md")));
+    }
+    if std::env::args().skip(1).any(|a| a == "--licences" || a == "--licenses") {
+        return show(include_str!("../../assets/licences.txt"));
     }
     // The newest engines, without rebuilding aipro.
     if std::env::args().any(|a| a == "--update-runtimes") {

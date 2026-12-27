@@ -50,6 +50,11 @@ commercial use. Non-commercial among the defaults or built-ins: XTTS v2 (Czech s
 only for an app that names it, which accepts its terms), Qwen-Image 2.1 (image editing), MMAudio (sound effects), MMS voices. Video
 models such as LTX, Hunyuan and Krea have their own community licences.
 
+## Install
+
+Linux x64: download the `.tar.gz` from [Releases](https://github.com/riagentic/aipro/releases), unpack
+it and run its `install.sh`. `aipro --licences` prints the licences of everything inside.
+
 ## Build
 
 Linux with an NVIDIA GPU is what it is made for and tested on. Needs `ax`, the

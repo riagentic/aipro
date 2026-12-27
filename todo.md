@@ -11,7 +11,6 @@ asked or found.
 
 ## Next
 
-- [ ] Ship the libraries' licence texts with the package, then publish it (2026-12-22)
 - [ ] Panel: a request waiting for another model's load says so (2026-12-15)
 - [ ] FITQ: video and PDF input; the engine's release lacks both libraries (2026-12-15)
 - [ ] FITQ in qwen-fitq too: `--vision`, images in its chat (2026-12-15)
@@ -19,7 +18,8 @@ asked or found.
 
 ## To decide
 
-- [ ] A Czech voice that allows business use, as good as XTTS: try Supertonic 3 (2026-12-27)
+- [ ] Add Supertonic 3 as the Czech voice: allows business use, runs on the CPU, read test sentences
+  better than Piper and XTTS; its maker has ended development (2026-12-27)
 - [ ] Media models: a second clean-up round (2026-12-15)
 - [ ] FITQ: download the engine and packs when missing (2026-12-15)
 
@@ -27,6 +27,7 @@ asked or found.
 
 - [ ] Qwen4 on Basalt often runs out of memory while its image encoder warms up on an almost empty
   24 GB card, then waits and retries (2026-12-27)
+- [ ] XTTS fails on Czech text with a date like `14. března` (2026-12-27)
 - [ ] The right bar can show an impossible average speed (2026-12-27)
 - [ ] Pausing a media request that still waits for the worker holds the one that runs (2026-12-22)
 - [ ] A cancel while a transcript is translated, segment by segment, is ignored (2026-12-22)

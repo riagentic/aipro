@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
+## [0.2.134] - 2026-12-27
+
+The first published package.
+
+### Added
+
+- `aipro --licences`: the licence texts of aipro and of all software inside the program.
+
 ## [0.2.133] - 2026-12-27
 
 ### Added
