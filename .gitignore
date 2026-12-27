@@ -1,6 +1,8 @@
 /target
 /.data
 /dist
+# Notes for one machine only.
+/untracked
 # ax shot's pictures, named aipro-<time>.png where it runs
 /aipro-*.png
 

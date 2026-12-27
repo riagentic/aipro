@@ -5,8 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
+## [0.2.133] - 2026-12-27
+
 ### Added
 
+- `aipro --update-runtimes`: the newest llama.cpp, Basalt and Strata without rebuilding aipro.
 - Settings: context size, 64K to 512K. Models now load with 256K unless set higher (was up to
   512K), so Muse Glimmer's Basalt pack leaves about 2 GB of its card to other programs.
 - `image.mesh`: a picture of one thing into a textured 3D model (GLB), on TRELLIS.2 4B through
@@ -17,13 +20,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Busy GPUs no longer refuse an Ollama, media or music model: idle models are unloaded, and what
   still does not fit goes to RAM (slower). Media and music need 6 GB free on one GPU for that.
   Speech-to-text runs on the CPU then.
-
 - XTTS v2, a voice for non-commercial use only, runs only for an app that names it
   (`media/xtts-v2`). Czech speech is Piper's otherwise; copying a voice in Czech needs XTTS by name.
 - An app gone for a minute (crashed, closed) has its queued requests cancelled: they no longer run
   for nobody, up to a day later.
-- `aipro --update-runtimes`: the newest llama.cpp, Basalt and Strata without rebuilding aipro.
-- Apache-2.0 licence.
+- The licence is Apache-2.0.
 
 ### Security
 
@@ -40,9 +41,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Engines follow the latest releases: llama.cpp's newest build, Strata 0.2.42 (512K contexts for
   Flash-Next, Qwen3.6/Ornith, Gyro and Inkling families) and Basalt 0.11.0 (Qwen4's wider
   `--spec 32` window, Muse Glimmer's MXFP8 pack, the 2 GiB host RAM reserve).
-
-### Fixed
-
 - Chats no longer wait forever when other programs hold part of the GPU: with no room for Muse
   Glimmer's Basalt pack, its GGUF serves them on llama.cpp.
 - Basalt finds CUDA 13's cuBLAS and cuBLASLt from the machine's toolkit or aipro's own download

@@ -75,6 +75,10 @@ The app is `src/lib.rs` (cells and panel), its launcher `app/`, its pure rules a
 It is built on aio-rs v0.8.3 (`ax pin` says which and moves it).
 The aio-rs guide: https://github.com/riagentic/aio-rs/blob/v0.8.3/docs/README.md
 
+## Roadmap
+
+Open work and known problems: [todo.md](todo.md).
+
 ## Licence
 
 [Apache-2.0](LICENSE). Third-party code: [THIRD_PARTY.md](THIRD_PARTY.md).

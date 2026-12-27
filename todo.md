@@ -1,61 +1,50 @@
-# aipro: what is left
+# Roadmap
 
-One line per request or finding; a line leaves when it is done on `main` or dropped. Done work is in
-[CHANGELOG.md](CHANGELOG.md) and `git log`.
+What is open, one line each. Done work is in [CHANGELOG.md](CHANGELOG.md). Dates say when it was
+asked or found.
 
-## 📦 Release
+## Now
 
-- [ ] Ship the libraries' notices with the bundle (found 2026-12-22)
-- [ ] Make the repository ready to publish on GitHub: audit, fix bugs, tune, polish; do not push
-  (asked 2026-12-25): audit fixes and docs done · waits for: the user (remove `todo.md` from git and its history?)
-- [ ] Push `main` and the `v0.2.118` tag (asked 2026-12-22: not yet) · waits for: the user
-- [ ] Next release (asked 2026-12-27): fold the todo-only and follow-up commits after `v0.2.118`, join
-  the changelog's two "Fixed" lists, tag · waits for: the `runtimes` branch on `main`
-- [ ] A Czech voice as good as XTTS or better that allows business use (asked 2026-12-27) · in progress
+- [ ] Every Qwen4 feature a coding agent uses works through aipro (2026-12-15)
+- [ ] FITQ: faster coding agents: long prompts, expert lines kept with and without images (2026-12-15)
+- [ ] Panel: live charts and a memory map per GPU in the right bar (2026-12-15)
 
-## 🧠 Models and engines
+## Next
 
-- [ ] A new Strata from `--update-runtimes` installs and its setup script answers, but it has not
-  loaded a model yet (found 2026-12-27)
-- [ ] Qwen4 on Basalt often runs out of memory warming its image encoder on an almost empty 24 GB
-  card, then waits and retries; the old build too (found 2026-12-27)
-- [ ] Muse Glimmer's fast Basalt pack needs an empty card (512K context): keep it, or 256K to leave
-  about 2 GB for other programs (found 2026-12-23) · waits for: the user
-- [ ] Models cleanup, second round over the media models (asked 2026-12-15) · waits for: the user
-- [ ] FITQ: is ~100 tok/s in a coding agent optimal? (asked 2026-12-15): prefill on long prompts,
-  expert lines kept with and without the image room · in progress
-- [ ] FITQ: everything the model can do (asked 2026-12-15): video input, PDF; the engine release
-  lacks both libraries
-- [ ] FITQ in qwen-fitq too: `--vision`, images in its chat (asked 2026-12-15)
-- [ ] FITQ: download the engine and packs when missing: to decide
-- [ ] Every Qwen4 capability a coding agent uses works through aipro (asked 2026-12-15) · in progress
+- [ ] Ship the libraries' licence texts with the package, then publish it (2026-12-22)
+- [ ] Panel: a request waiting for another model's load says so (2026-12-15)
+- [ ] FITQ: video and PDF input; the engine's release lacks both libraries (2026-12-15)
+- [ ] FITQ in qwen-fitq too: `--vision`, images in its chat (2026-12-15)
+- [ ] Name the upstream commit of the vendored EchoMimic code (2026-12-22)
 
-## 🖥️ Panel
+## To decide
 
-- [ ] The right bar shows an impossible average speed, 82593 tok/s (found 2026-12-27)
-- [ ] Refine the whole UI (asked 2026-12-15): open: a request waiting on another's load says so
-- [ ] Right bar with live metrics (asked 2026-12-15): charts, a VRAM map per card · in progress
+- [ ] A Czech voice that allows business use, as good as XTTS: try Supertonic 3 (2026-12-27)
+- [ ] Media models: a second clean-up round (2026-12-15)
+- [ ] FITQ: download the engine and packs when missing (2026-12-15)
 
-## 🔴 Found by the 2026-12-22 audit, not fixed
+## Known problems
 
-- [ ] Two media requests let start together: pausing the one still waiting for the worker holds the
-  other. The engine's pause should name its request
-- [ ] A cancel during a transcript's translation, segment by segment, is ignored
-- [ ] A blob uploaded again keeps its first age: it can go before its request runs
+- [ ] Qwen4 on Basalt often runs out of memory while its image encoder warms up on an almost empty
+  24 GB card, then waits and retries (2026-12-27)
+- [ ] The right bar can show an impossible average speed (2026-12-27)
+- [ ] Pausing a media request that still waits for the worker holds the one that runs (2026-12-22)
+- [ ] A cancel while a transcript is translated, segment by segment, is ignored (2026-12-22)
+- [ ] A file uploaded again keeps its first age: it can go before its request runs (2026-12-22)
 - [ ] `audio.effects` ignores `seed`, `steps`, `guidance`; `soundPrompt`, `soundNegative` do nothing
-- [ ] A param the engine refuses is `failed` (HTTP 500), not `unsupported` (400)
-- [ ] A cancelled video can leave temp files (`aipro-*`, `*.silent.mp4`)
-- [ ] Remote apps have no pipelines (`open`, `beatSession`, `close`)
-- [ ] The vendored EchoMimic code does not say which upstream commit it is
-- [ ] Uploads have no idle timeout: a stalled client parks a blocking thread. The deadline belongs in
-  aio-rs (`BodyReader`)
+  (2026-12-22)
+- [ ] A param the engine refuses is `failed` (HTTP 500), not `unsupported` (400) (2026-12-22)
+- [ ] A cancelled video can leave temp files: `aipro-*`, `*.silent.mp4` (2026-12-22)
+- [ ] Remote apps have no pipelines: `open`, `beatSession`, `close` (2026-12-22)
+- [ ] Uploads have no idle timeout: a stalled client holds a thread; the fix belongs in aio-rs's
+  `BodyReader` (2026-12-22)
 
-## 🧪 Tests and ops
+## Not tested yet
 
-- [ ] `state.db` (2026-12-22: 62 of 64 MB were free pages): check after some days that it stays
-  small, then `VACUUM` it once with aipro stopped
-- [ ] No test boots a ported store (a synthetic home has none of aio's own tables)
-- [ ] A real model load on two GPUs, one with a monitor
-- [ ] `cancelling`, `told`, `waited` are saved for no use: they would move out of the cell, as `runs`
-- [ ] Forget the smoke-test app `aipro-cutover-check` in the panel
-- [ ] Open the panel on the desk: `ax restart aipro --home <home> --display current`
+- [ ] A Strata installed by `--update-runtimes` loading a model (2026-12-27)
+- [ ] A real model load on two GPUs, one with a monitor (2026-12-22)
+- [ ] A start on a store brought over from the Deno aipro (2026-12-22)
+
+## Clean-up
+
+- [ ] `cancelling`, `told` and `waited` are saved for no use: move them out of the cell (2026-12-22)
