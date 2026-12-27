@@ -18,6 +18,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
   still does not fit goes to RAM (slower). Media and music need 6 GB free on one GPU for that.
   Speech-to-text runs on the CPU then.
 
+- An app gone for a minute (crashed, closed) has its queued requests cancelled: they no longer run
+  for nobody, up to a day later.
+
 ### Security
 
 - A remote app can no longer name a file on this machine through `params.gemma`.

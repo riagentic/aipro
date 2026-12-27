@@ -10,6 +10,8 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 - [ ] `--update-runtimes`: newest llama.cpp, Strata, Basalt without recompiling aipro (asked
   2026-12-25): how they work now, is it doable: answered · waits for: the user (build it?)
 - [ ] Push `main` and the `v0.2.118` tag (asked 2026-12-22: not yet) · waits for: the user
+- [ ] Next release (asked 2026-12-27): fold the todo-only and follow-up commits after `v0.2.118`, join
+  the changelog's two "Fixed" lists, tag · waits for: the `runtimes` branch on `main`
 - [ ] Choose a licence for the repository, then ship the libraries' notices with the bundle (found
   2026-12-22) · waits for: the user
 - [ ] XTTS is non-commercial and its terms are accepted without asking (found 2026-12-22): make it
@@ -30,13 +32,12 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 
 ## 🖥️ Panel
 
+- [ ] The right bar shows an impossible average speed, 82593 tok/s (found 2026-12-27)
 - [ ] Refine the whole UI (asked 2026-12-15): open: a request waiting on another's load says so
 - [ ] Right bar with live metrics (asked 2026-12-15): charts, a VRAM map per card · in progress
 
 ## 🔴 Found by the 2026-12-22 audit, not fixed
 
-- [ ] An app that dies leaves its queued requests running (up to a day); cancel them when its last
-  link closes, with a grace for a reconnect: to decide
 - [ ] Two media requests let start together: pausing the one still waiting for the worker holds the
   other. The engine's pause should name its request
 - [ ] A cancel during a transcript's translation, segment by segment, is ignored

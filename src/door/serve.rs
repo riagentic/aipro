@@ -234,11 +234,16 @@ pub fn serve(version: &str) -> std::io::Result<()> {
     });
     let http = Http::default()
         .users(aio::auth::Users::resolve(|key| io::app_of_key(key).map(|app| (app, "app".into()))))
-        // A remote app gone: its leases end, as a local app's do.
+        // A remote app gone: its leases end, then its queued requests, as a local app's do.
         .on_link(|p| {
             if crate::links::last_link(p) && is_remote(&p.user) {
                 let app = p.user.clone();
-                aio::rt().spawn(async move { _ = io::call(Value::Null, "dropApp", json!([app])).await });
+                aio::rt().spawn(async move {
+                    _ = io::call(Value::Null, "dropApp", json!([app])).await;
+                    if crate::links::stays_gone(&app, crate::links::BACK_MS).await {
+                        _ = io::call(Value::Null, "dropQueued", json!([app])).await;
+                    }
+                });
             }
         })
         .route(Route::post("/upload", upload).streamed().max_body(MAX_UPLOAD))

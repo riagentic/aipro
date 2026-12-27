@@ -44,6 +44,8 @@ fn caller_may_the_door_speaks_for_remote_apps_only() {
     assert!(!caller_may(d, "ask", &[json!("isay"), task.clone()])); // a local app's name
     assert!(caller_may(d, "dropApp", &[json!("isay@laptop")]));
     assert!(!caller_may(d, "dropApp", &[json!("isay")]));
+    assert!(caller_may(d, "dropQueued", &[json!("isay@laptop")]));
+    assert!(!caller_may(d, "dropQueued", &[json!("isay")]));
     assert!(!caller_may(d, "forgetApp", &[json!("isay@laptop")]));
     assert!(!caller_may(d, "setMaxParallel", &[json!(2)]));
     assert!(caller_may(d, "cancel", &[json!("q1")]));

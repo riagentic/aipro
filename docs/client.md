@@ -36,7 +36,7 @@ else show(r?.reason ?? "aipro is not running");   // busy · unsupported · fail
 - Keep `p` open for the app's life; `p.close()` on shutdown.
 - Your appId is proven (aio `peer` from inside your running app): aipro
   refuses an `ask` made in another app's name, and drops your leases when you
-  disconnect. Only the client methods below are callable, and `p.state`
+  disconnect; away for a minute, your queued requests are cancelled. Only the client methods below are callable, and `p.state`
   shows only your own requests and leases.
 
 ### Broker methods

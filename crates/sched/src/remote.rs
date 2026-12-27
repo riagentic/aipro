@@ -116,7 +116,8 @@ pub fn caller_may(user: Option<User>, name: &str, args: &[Value]) -> bool {
         }
         Some((_, Some("door"))) => {
             let remote = first.is_none_or(|a| a.is_some_and(is_remote));
-            (CLIENT.contains(&name) && (!AS_WHO.contains(&name) || remote)) || (name == "dropApp" && remote)
+            (CLIENT.contains(&name) && (!AS_WHO.contains(&name) || remote))
+                || (matches!(name, "dropApp" | "dropQueued") && remote)
         }
         u => u.and_then(|(_, r)| r).is_none_or(str::is_empty),
     }

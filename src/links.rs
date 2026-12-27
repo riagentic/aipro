@@ -88,18 +88,30 @@ impl aipro_engines::Pool for EnginesPool {
     }
 }
 
+/// Each app's open links, and how many times its last one closed.
+static LINKS: LazyLock<Mutex<HashMap<String, (u32, u64)>>> = LazyLock::new(Mutex::default);
+
 /// Whether link `p` closing was its app's last: a restarting app's new link opens before its old
 /// one closes, and one process of an app may go while another stays.
 pub fn last_link(p: &Presence) -> bool {
-    static OPEN: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Mutex::default);
-    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    let n = open.entry(p.user.clone()).or_default();
-    *n = if p.online { *n + 1 } else { n.saturating_sub(1) };
-    let last = *n == 0;
-    if last {
-        open.remove(&p.user);
-    }
+    let mut links = LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    let (open, closed) = links.entry(p.user.clone()).or_default();
+    *open = if p.online { *open + 1 } else { open.saturating_sub(1) };
+    let last = *open == 0;
+    *closed += u64::from(last);
     last
+}
+
+/// How long a gone app has to come back before its queued requests are cancelled.
+pub const BACK_MS: u64 = 60_000;
+
+/// `app`'s last link just closed: whether it is still gone `ms` later. False too when it came back
+/// and went again meanwhile: that close has its own wait.
+pub async fn stays_gone(app: &str, ms: u64) -> bool {
+    let now = || LINKS.lock().unwrap_or_else(|e| e.into_inner()).get(app).copied().unwrap_or_default();
+    let was = now();
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    was.0 == 0 && now() == was
 }
 
 /// [`runs::unheard`] as it drops.
@@ -179,5 +191,22 @@ mod tests {
         // a fresh link after the last is a restart, not a leftover
         assert!(!last_link(&link("a@m", true)));
         assert!(last_link(&link("a@m", false)));
+    }
+
+    #[tokio::test]
+    async fn an_app_back_in_time_is_not_gone() {
+        last_link(&link("c@m", true));
+        last_link(&link("c@m", false));
+        assert!(stays_gone("c@m", 5).await);
+        let back = async {
+            last_link(&link("c@m", true));
+        };
+        assert!(!tokio::join!(stays_gone("c@m", 5), back).0, "it came back");
+        last_link(&link("c@m", false));
+        let again = async {
+            last_link(&link("c@m", true));
+            last_link(&link("c@m", false));
+        };
+        assert!(!tokio::join!(stays_gone("c@m", 5), again).0, "its second close has its own wait");
     }
 }

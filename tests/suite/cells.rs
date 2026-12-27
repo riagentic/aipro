@@ -294,6 +294,29 @@ fn drop_app_ends_a_gone_apps_leases_only() {
     assert_eq!(b.state().leases.iter().map(|l| l.app.as_str()).collect::<Vec<_>>(), ["app-b"]);
 }
 
+/// A gone app's queued requests leave; another app's, and one an OpenAI caller of that name still
+/// waits for, stay.
+#[test]
+fn drop_queued_cancels_a_gone_apps_waiting_requests_only() {
+    let mut w = seeded();
+    let b = w.broker.clone();
+    for app in ["app-a", "app-b"] {
+        lease(end(&mut w.t, b.connect(app.into(), need("text"), interactive())).unwrap());
+        b.pause_app(app.into(), true).unwrap();
+    }
+    let _heard = aipro::runs::subscribe("dq-http");
+    let asks = [("app-a", "dq-a"), ("app-a", "dq-http"), ("app-b", "dq-b")];
+    let mut asks = asks.map(|(app, id)| {
+        let req = json!({ "v": 1, "id": id, "input": { "text": "x" }, "wait": 300 });
+        b.ask(app.into(), need("text"), req, None).unwrap()
+    });
+    b.dropQueued("app-a".into()).unwrap();
+    w.t.advance(Duration::from_millis(300));
+    let why = asks.each_mut().map(|a| no(&a.now().expect("answered").unwrap()).map(|x| x.1.to_string()));
+    let paused = Some("paused in aipro".to_string()); // waited its 300 ms out
+    assert_eq!(why, [Some("cancelled".into()), paused.clone(), paused]);
+}
+
 #[test]
 fn open_holds_a_whole_voice_pipeline_pinned() {
     let w = world();
@@ -692,7 +715,7 @@ fn describe_lists_what_aios_listed_per_role() {
     let door = Caller { by: By::User("aipro-remote".into()), role: Some("door".into()) };
     assert_eq!(described(&app("app-a")), client(), "an app: the client methods, `ask`/`connect`/`open` among them");
     let mut door_set = client();
-    door_set.insert("dropApp".into());
+    door_set.extend(["dropApp", "dropQueued"].map(String::from));
     assert_eq!(described(&door), door_set, "the door: those, and ending a remote app's leases");
     // aio's panel (no role) was let into every method; aio-rs's panel calls its cells in-process,
     // so a caller with no role gets the client methods over the wire.

@@ -7,7 +7,7 @@
 //! each other); engines run in the awaited futures (`crate::runs`), and an
 //! app is never thrown at: every refusal or failure of the work is the
 //! contract's `{ ok: false, kind, reason }`, worded as aio's aipro words it.
-// Callers call `beatSession`, `dropApp`, `addLora`, `removeLora`: aio's names, kept on the wire.
+// Callers call `beatSession`, `dropApp`, `dropQueued`, `addLora`, `removeLora`: aio's names, kept on the wire.
 #![allow(non_snake_case)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -1303,6 +1303,24 @@ impl Broker {
         app_ok(&app)?;
         self.leases.retain(|x| x.app != app);
         self.sessions.retain(|x| x.app != app);
+        Ok(())
+    }
+
+    /// A caller app stayed away: nobody reads what its queued requests would make, so they are
+    /// cancelled. A running one ends by itself, and one asked over the OpenAI address under the
+    /// same name has its own connection.
+    #[client(role = "door")]
+    #[allow(non_snake_case)]
+    pub fn dropQueued(&mut self, cx: &Cx, app: String) -> aio::Result {
+        as_itself(cx, "dropQueued", &app)?;
+        app_ok(&app)?;
+        let queued = self.reqs.iter().filter(|r| r.app == app && r.status == Status::Queued);
+        let ids: Vec<String> = queued.map(|r| r.id.clone()).collect();
+        if !ids.is_empty() {
+            cx.run(Effect::new("runs", move |b: Handle<Broker>| async move {
+                ids.into_iter().filter(|id| !runs::heard(id)).for_each(|id| _ = b.cancel(id));
+            }));
+        }
         Ok(())
     }
 

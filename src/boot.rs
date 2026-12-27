@@ -54,14 +54,20 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
             Some(Caller { by: By::User(app.into()), role: Some(role.into()) })
         })
         // A caller app went away: its leases end with it (shutting down: every lease ends
-        // anyway, and the cell takes no writes).
+        // anyway, and the cell takes no writes). Its queued requests end when it stays away.
         .on_link(move |p| {
             if links::last_link(p)
                 && p.user != DOOR
                 && !stop.load(Ordering::Relaxed)
                 && let Some(b) = links::broker()
             {
-                _ = b.dropApp(p.user.clone());
+                let (app, stop) = (p.user.clone(), stop.clone());
+                _ = b.dropApp(app.clone());
+                aio::rt().spawn(async move {
+                    if links::stays_gone(&app, links::BACK_MS).await && !stop.load(Ordering::Relaxed) {
+                        _ = b.dropQueued(app);
+                    }
+                });
             }
         })
         .door_links(true)

@@ -93,6 +93,11 @@ pub fn subscribe(id: &str) -> mpsc::UnboundedReceiver<Chunk> {
     rx
 }
 
+/// Whether an in-process listener (an OpenAI caller, on its own connection) still waits for `id`.
+pub fn heard(id: &str) -> bool {
+    runs().get(id).is_some_and(|r| r.subs.iter().any(|s| !s.is_closed()))
+}
+
 /// A piece of request `id` from before its run (why it waits), to its in-process listeners.
 pub fn tell(id: &str, c: Chunk) {
     if let Some(r) = runs().get(id) {
