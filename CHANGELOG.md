@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - An app gone for a minute (crashed, closed) has its queued requests cancelled: they no longer run
   for nobody, up to a day later.
+- Apache-2.0 licence.
 
 ### Security
 

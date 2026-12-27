@@ -4,6 +4,7 @@ members = [".", "app", "crates/*"]
 
 [workspace.package]
 edition = "2024"
+license = "Apache-2.0"
 publish = false
 
 [workspace.dependencies]
@@ -25,6 +26,7 @@ name = "aipro"
 version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 # aio-rs at a release tag (`ax pin` says which, `ax pin <version>` moves it):
 # a clone builds as it is, and the app runs on the aio-rs it was built on.
