@@ -35,7 +35,7 @@ use crate::llama_plan::Plan;
 const MIB: u64 = 1 << 20;
 
 /// One model Basalt runs here, and what was measured about it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BasaltModel {
     pub title: &'static str,
     /// Its packs' file names. A pack is listed, and named, by itself: never
@@ -45,7 +45,7 @@ pub struct BasaltModel {
     pub kv: &'static str,
     /// Cache bytes per context token at `kv`.
     kv_tok_b: u64,
-    /// The context it is started with.
+    /// The most context it is started with.
     pub ctx: u64,
     /// What one card holds besides the cache with EVERY expert on it.
     resident_b: u64,
@@ -172,6 +172,13 @@ const BASALT_CC: &str = "12.0";
 /// in order. Empty: run the model with llama.cpp.
 pub fn basalt_cards<'a>(cards: &[(&'a str, &str)]) -> Vec<&'a str> {
     cards.iter().filter(|c| c.1.trim() == BASALT_CC).map(|c| c.0).collect()
+}
+
+impl BasaltModel {
+    /// This model started with no more than `ctx` tokens of context.
+    pub fn at_most(&self, ctx: u64) -> Self {
+        Self { ctx: self.ctx.min(ctx), ..*self }
+    }
 }
 
 fn cache_b(m: &BasaltModel) -> u64 {
@@ -360,6 +367,15 @@ mod tests {
             [at(&a, "--kv"), at(&a, "--max-context"), at(&a, "--max-running"), at(&a, "--vision")],
             ["int8", "524288", "4", "dynamic"]
         );
+    }
+
+    #[test]
+    fn a_smaller_context_leaves_room_for_others() {
+        let m = basalt_model("/m/Muse-Glimmer-1.5-30B-NVFP4.basalt").unwrap().at_most(262_144);
+        assert_eq!(basalt_need_b(&m), 21_894 * MIB);
+        assert!(basalt_plan(&m, &[21_900 * MIB], 100 * GB).is_some());
+        assert_eq!(at(&basalt_args(&m, "p", "0", 0, false, 1), "--max-context"), "262144");
+        assert_eq!(m.at_most(1 << 30).ctx, 262_144, "never raised");
     }
 
     #[test]

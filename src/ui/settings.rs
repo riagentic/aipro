@@ -2,13 +2,14 @@
 //! how long a request may queue; apps on other machines. Default models have
 //! their own tab.
 use aio::ui::prelude::*;
-use aipro_runners::hw::{GB, Gpu, reserve_of};
+use aipro_runners::hw::{CTX_CHOICES, GB, Gpu, reserve_of};
 use aipro_sched::remote::{bad_name, hash_key, hex};
 
 use super::cells::{broker, pool, remote};
 use super::fmt::{day, gb, gpu_name, round, span};
 use super::live::{by_id, ids};
 use super::parts::{Dot, Group, Page};
+use super::rail::ctx_text;
 
 const STEPS: [u64; 8] = [0, 1, 2, 4, 6, 8, 12, 16];
 const WAITS: [u64; 4] = [3_600_000, 6 * 3_600_000, 12 * 3_600_000, 24 * 3_600_000];
@@ -41,6 +42,31 @@ fn Reserve(g: Option<Gpu>, gb_now: u64) -> View {
                 },
                 for n in STEPS.into_iter().filter(|n| n * GB < g.total_b) {
                     option { key: "{n}", value: "{n}", selected: n == gb_now, "{n} GB" }
+                }
+            }
+        }
+    }
+}
+
+/// How much a model remembers of one chat, in tokens.
+#[component]
+fn Context() -> View {
+    use pool::Ui;
+    let now = pool::part(|p| &p.context);
+    rsx! {
+        div { class: "row",
+            span { class: "grow", "Longest context (tokens)" }
+            select {
+                "data-t": "context",
+                "aria-label": "Longest context",
+                value: "{now}",
+                onchange: |e| {
+                    if let Ok(v) = e.value().parse::<u64>() {
+                        _ = act!(set_context(v));
+                    }
+                },
+                for c in CTX_CHOICES {
+                    option { key: "{c}", value: "{c}", selected: now.get() == c, {ctx_text(c)} }
                 }
             }
         }
@@ -88,6 +114,9 @@ pub fn Settings() -> View {
                         }
                     }
                 }
+            }
+            Group { title: "Context size", aside: rsx! { span { class: "dim small", "larger needs more GPU memory; applies when a model next loads" } },
+                Context {}
             }
             Group { title: "Queue", aside: rsx! { span { class: "dim small", "older requests are dropped" } },
                 MaxWait {}

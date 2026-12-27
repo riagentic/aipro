@@ -78,6 +78,11 @@ pub fn reserve_of(g: &Gpu, r: &Reserves) -> u64 {
 pub fn free_of(g: &Gpu, r: &Reserves) -> u64 {
     g.total_b.saturating_sub(g.used_b).saturating_sub(reserve_of(g, r))
 }
+/// Context sizes the panel offers (tokens): the most a model is loaded with.
+pub const CTX_CHOICES: [u64; 4] = [65_536, 131_072, 262_144, 524_288];
+/// 256K: enough for chat, and leaves a 24 GB card room for other programs (the user's pick).
+pub const CTX_DEFAULT: u64 = 262_144;
+
 /// What aipro may ever use on this GPU.
 pub fn usable_of(g: &Gpu, r: &Reserves) -> u64 {
     g.total_b.saturating_sub(reserve_of(g, r))

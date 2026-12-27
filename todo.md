@@ -17,8 +17,6 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 
 ## 🧠 Models and engines
 
-- [ ] Muse Glimmer's fast Basalt pack needs an empty card (512K context): keep it, or 256K to leave
-  about 2 GB for other programs (found 2026-12-23) · waits for: the user
 - [ ] GPUs occupied: still load the model, spilling to RAM (asked 2026-12-23) · in progress: a real
   spilled load is not yet tried · waits for: the user (OK to fill the GPUs for a test)
 - [ ] Models cleanup, second round over the media models (asked 2026-12-15) · waits for: the user

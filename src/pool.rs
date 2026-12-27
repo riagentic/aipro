@@ -12,7 +12,7 @@ use aipro_pick::defaults::recommended;
 use aipro_pick::events::{Ev, logged, model_events};
 use aipro_pick::models::{Model, RuntimeId, parse_lm_studio, parse_ollama, parse_open_ai};
 use aipro_pick::taskdef::serves;
-use aipro_runners::hw::{GB, Hw, NO_HW, measured, steady_hw};
+use aipro_runners::hw::{CTX_CHOICES, CTX_DEFAULT, GB, Hw, NO_HW, measured, steady_hw};
 use aipro_runners::llama_plan::Fit;
 use aipro_sched::engine::EngineInfo;
 
@@ -40,6 +40,8 @@ pub struct Pool {
     pub preferred: BTreeMap<TaskId, String>,
     /// GPU id → VRAM aipro never touches (unset: the display's 4 GB, else 0).
     pub reserves: BTreeMap<String, u64>,
+    /// The most context (tokens) a model is loaded with.
+    pub context: u64,
     #[transient]
     pub at: u64,
     /// Model / engine ids being loaded, unloaded, started, stopped.
@@ -70,6 +72,7 @@ impl Default for Pool {
             models: vec![],
             preferred: BTreeMap::new(),
             reserves: BTreeMap::new(),
+            context: CTX_DEFAULT,
             at: 0,
             busy: vec![],
             downloads: BTreeMap::new(),
@@ -158,7 +161,7 @@ fn now_ms() -> u64 {
 }
 
 /// Probe the machine, its runtimes and engines; what differs from `seen`, and the model log.
-async fn probe(seen: Seen, reserves: BTreeMap<String, u64>) -> Probed {
+async fn probe(seen: Seen, reserves: BTreeMap<String, u64>, ctx: u64) -> Probed {
     let blobs = crate::world::Blobs::app();
     let now = now_ms();
     if let Ok(b) = blobs {
@@ -170,7 +173,7 @@ async fn probe(seen: Seen, reserves: BTreeMap<String, u64>) -> Probed {
     *CAPS.lock().unwrap_or_else(|e| e.into_inner()) = probed.caps;
     let hw = probed.hw;
     *aipro_io::proc::POLICY.write().unwrap_or_else(|e| e.into_inner()) =
-        aipro_io::proc::Policy { hw: hw.clone(), reserves: reserves.clone() };
+        aipro_io::proc::Policy { hw: hw.clone(), reserves: reserves.clone(), ctx };
     let (ext, (mut engines, mut own)) = tokio::join!(aipro_io::probe::scan(), aipro_engines::engines::scan_engines());
     for e in crate::world::extra() {
         if let Ok((info, models)) = e.info().await {
@@ -289,7 +292,7 @@ impl Pool {
             engines: self.engines.clone(),
             models: self.models.clone(),
         };
-        let p: Probed = probe(seen, self.reserves.clone()).await;
+        let p: Probed = probe(seen, self.reserves.clone(), self.context).await;
         if !p.events.is_empty() {
             self.events = logged(&self.events, &p.events);
         }
@@ -345,6 +348,15 @@ impl Pool {
     pub fn set_reserve(&mut self, gpu_id: String, bytes: u64) -> aio::Result {
         ensure!(bytes <= 256 * GB, "0–256 GB in bytes");
         self.reserves.insert(gpu_id, bytes);
+        Ok(())
+    }
+
+    /// The context models are loaded with from now on; one in memory keeps its own.
+    pub fn set_context(&mut self, tokens: u64) -> aio::Result {
+        ensure!(CTX_CHOICES.contains(&tokens), "one of {CTX_CHOICES:?}");
+        self.context = tokens;
+        self.fits.clear(); // measured at the old size
+        aipro_io::proc::POLICY.write().unwrap_or_else(|e| e.into_inner()).ctx = tokens;
         Ok(())
     }
 

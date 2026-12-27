@@ -76,8 +76,8 @@ static BUILDS: LazyLock<PathBuf> =
 /// (`keeps_small`: Hy-MT2, gemma-3) gets 16K: Hy-MT2 at 64K no longer fits one GPU, gemma-3 12B
 /// outgrows its estimate. A Basalt pack takes its own (`BasaltModel::ctx`, measured).
 const AGENT_CTX: u64 = 524_288;
-fn ctx_for(id: &str, path: &str) -> u64 {
-    if let Some(m) = basalt_model(path) {
+fn ctx_for(id: &str, path: &str, cap: u64) -> u64 {
+    let most = if let Some(m) = basalt_model(path) {
         m.ctx
     } else if keeps_small(id) {
         16_384
@@ -85,7 +85,13 @@ fn ctx_for(id: &str, path: &str) -> u64 {
         FITQ_MAX_CONTEXT
     } else {
         AGENT_CTX
-    }
+    };
+    most.min(cap)
+}
+
+/// The panel's context size.
+fn ctx_cap() -> u64 {
+    POLICY.read().unwrap_or_else(|e| e.into_inner()).ctx
 }
 
 // ── runners ───────────────────────────────────────────────────────────
@@ -780,7 +786,7 @@ async fn start_server(load: Load, say: Say<Progress>) -> Result<Arc<Srv>, String
     // llama.cpp is bounded by the GGUF's trained window; Strata and Basalt
     // place and size themselves (Strata extends Flash-Next past 262,144 with
     // rope scaling), so their own context rules have the last word.
-    let base = ctx_for(&id, &load.g.path);
+    let base = ctx_for(&id, &load.g.path, ctx_cap());
     let base = if r == Runner::Llama {
         base.min(l.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX))
     } else {
@@ -981,6 +987,7 @@ async fn make_room(
     match r {
         Runner::Basalt(m) => {
             let cards = blackwell(&pool()?.caps());
+            let m = &m.at_most(fit.ctx);
             let plan = |free: &[u64], ram_b: u64| basalt_plan(m, free, ram_b);
             let planner = Planner { id, plan: &plan };
             ensure_room_on(basalt_need_b(m), in_use, None, false, Some(&planner), Some(&cards)).await
@@ -1052,6 +1059,7 @@ async fn spawn(
             let gpu = *on.first().ok_or("Basalt: no Blackwell card placed")?;
             let reserve = nvidia().find(|x| x.id == format!("nvidia:{gpu}")).map_or(0, |x| reserve_of(x, &reserves));
             let hybrid = room.and_then(|r| r.plan.as_ref()).is_some_and(|p| p.hybrid);
+            let m = &m.at_most(fit.ctx);
             let args = basalt_args(m, &g.path, gpu, reserve, hybrid, port);
             let runs = BASALT.join(".venv/bin/python").to_string_lossy().into_owned();
             let cmd = BASALT.join("bin/basalt").to_string_lossy().into_owned();
@@ -1278,7 +1286,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         // the context it starts with, as `start_server` works it out
         let known =
             if is_pack(&g.path) { None } else { lock(&KNOWN).get(&(g.path.clone(), g.size_b)).cloned().flatten() };
-        let base = ctx_for(&id, &g.path);
+        let base = ctx_for(&id, &g.path, ctx_cap());
         let base = if r == Runner::Llama {
             base.min(known.as_ref().map(|l| l.ctx_train).filter(|&t| t > 0).unwrap_or(u64::MAX))
         } else {
@@ -1287,7 +1295,7 @@ async fn info() -> Result<(EngineInfo, Vec<Model>), String> {
         let past = if r == Runner::Llama { pool.fit(&id) } else { None };
         let would = past.map_or(base, |f| f.ctx.min(base));
         let need_b = match &r {
-            Runner::Basalt(m) => basalt_need_b(m),
+            Runner::Basalt(m) => basalt_need_b(&m.at_most(base)),
             Runner::Fitq => fitq_need_b(g.sees),
             // Strata streams the file: RAM holds its share of the weights, the GPUs its expert
             // cache — not the whole model on the cards.
@@ -1497,12 +1505,23 @@ mod tests {
     #[test]
     fn contexts() {
         let agent = ["llama/Qwen3.8-27B-UD-Q4_K_XL", aipro_pick::defaults::MUSE_GLIMMER_GGUF];
-        assert!(agent.iter().all(|id| ctx_for(id, "/m/x.gguf") == 524_288), "any agent model: its window clamps");
-        assert_eq!(ctx_for("llama/x", FLASH), 524_288, "Strata reaches 512K with rope scaling");
-        assert_eq!(ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf"), 16_384, "a fixed-shape job");
-        assert_eq!(ctx_for("llama/Hy-MT2-30B-A3B-Q4_K_M", "/m/x.gguf"), 16_384, "translation, beside the others");
-        assert_eq!(ctx_for("llama/x", INKLING), 65_536);
-        assert_eq!(ctx_for("llama/x", QWEN4), 131_072, "VRAM only on one card, int8");
+        assert!(
+            agent.iter().all(|id| ctx_for(id, "/m/x.gguf", u64::MAX) == 524_288),
+            "any agent model: its window clamps"
+        );
+        assert_eq!(ctx_for("llama/x", FLASH, u64::MAX), 524_288, "Strata reaches 512K with rope scaling");
+        assert_eq!(
+            ctx_for("llama/gemma-3-12b-it-Q8_0", "/m/gemma-3-12b-it-Q8_0.gguf", u64::MAX),
+            16_384,
+            "a fixed-shape job"
+        );
+        assert_eq!(
+            ctx_for("llama/Hy-MT2-30B-A3B-Q4_K_M", "/m/x.gguf", u64::MAX),
+            16_384,
+            "translation, beside the others"
+        );
+        assert_eq!(ctx_for("llama/x", INKLING, u64::MAX), 65_536);
+        assert_eq!(ctx_for("llama/x", QWEN4, u64::MAX), 131_072, "VRAM only on one card, int8");
     }
 
     #[test]
@@ -1526,7 +1545,11 @@ mod tests {
         assert_eq!(runner(Kind::Cuda, pack, &bw, true, true, false), Runner::Llama, "no engine: not listed");
         assert_eq!(runner(Kind::Cuda, pack, &caps(&[("0", "8.9")]), true, true, true), Runner::Llama, "no Blackwell");
         assert!(is_pack(pack) && !is_pack("/m/x.gguf"));
-        assert_eq!((Runner::Fitq.own(), ctx_for("tensorfold/x", pack)), (Some("TensorFold"), 262_144), "its most");
+        assert_eq!(
+            (Runner::Fitq.own(), ctx_for("tensorfold/x", pack, u64::MAX)),
+            (Some("TensorFold"), 262_144),
+            "its most"
+        );
     }
 
     #[test]

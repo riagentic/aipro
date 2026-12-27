@@ -641,6 +641,11 @@ fn panel_settings_check_their_ranges() {
     assert!(b.reorder("q".into(), 0).is_err());
     assert!(b.solo_app(Some("bad app!".into())).is_err());
     assert!(w.pool.set_reserve("nvidia:0".into(), 257 * (1 << 30)).is_err());
+    assert!(w.pool.set_context(1_000).is_err());
+    assert_eq!(w.pool.state().context, 262_144, "the default");
+    w.pool.set_context(524_288).unwrap();
+    assert_eq!(w.pool.state().context, 524_288);
+    w.pool.set_context(262_144).unwrap(); // the policy is the process's: as found
     assert_eq!(b.state().max_parallel, 2);
 }
 

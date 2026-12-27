@@ -14,7 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, Weak};
 use std::time::Duration;
 
 use aipro_runners::cpu::{Cpu, EnginesCpus, cpu_list, engines_cpus};
-use aipro_runners::hw::{Hw, NO_HW, Reserves, place_on};
+use aipro_runners::hw::{CTX_DEFAULT, Hw, NO_HW, Reserves, place_on};
 use regex::Regex;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, Command};
@@ -558,9 +558,11 @@ pub fn free_port(preferred: u16) -> u16 {
 pub struct Policy {
     pub hw: Hw,
     pub reserves: Reserves,
+    /// The most context a model is loaded with.
+    pub ctx: u64,
 }
 
-pub static POLICY: RwLock<Policy> = RwLock::new(Policy { hw: NO_HW, reserves: Reserves::new() });
+pub static POLICY: RwLock<Policy> = RwLock::new(Policy { hw: NO_HW, reserves: Reserves::new(), ctx: CTX_DEFAULT });
 
 /// CUDA index of the NVIDIA GPU aipro would take first: one without a monitor
 /// when it has room, else the roomiest ("" = none has room: let the engine fall

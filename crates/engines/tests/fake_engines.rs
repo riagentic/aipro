@@ -526,7 +526,7 @@ async fn runners(m: &Machine, pool: &FakePool) {
     assert_eq!(LLAMA.run(c).await, Ok(Output::Value { value: json!("Hello") }));
     let call = m.calls().pop().unwrap();
     assert_eq!((call["model"].as_str(), call["args"][0].as_str()), (Some("strata"), Some("unsloth-ud-q4_k_xl")));
-    assert_eq!((arg(&call, "--gpu"), arg(&call, "--context")), ("0", "524288"), "its longest");
+    assert_eq!((arg(&call, "--gpu"), arg(&call, "--context")), ("0", "262144"), "the context size set");
     assert_eq!(Path::new(arg(&call, "--gguf-dir")), flash.parent().unwrap());
     let progress = seen.progress.lock().unwrap().clone();
     assert!(progress.iter().any(|p| p.p.mode_detail.as_deref() == Some("Strata: GPU + RAM")));

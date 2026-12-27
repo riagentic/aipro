@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ### Added
 
+- Settings: context size, 64K to 512K. Models now load with 256K unless set higher (was up to
+  512K), so Muse Glimmer's Basalt pack leaves about 2 GB of its card to other programs.
 - `image.mesh`: a picture of one thing into a textured 3D model (GLB), on TRELLIS.2 4B through
   ComfyUI; a 14 GB download on first use. Short of GPU memory it makes a coarser mesh.
 
