@@ -22,6 +22,7 @@ mod py;
 pub mod room;
 pub mod run;
 pub mod speech;
+pub mod update;
 pub mod weights;
 pub mod whisper;
 mod worker;

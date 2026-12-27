@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 - An app gone for a minute (crashed, closed) has its queued requests cancelled: they no longer run
   for nobody, up to a day later.
+- `aipro --update-runtimes`: the newest llama.cpp, Basalt and Strata without rebuilding aipro.
 - Apache-2.0 licence.
 
 ### Security
@@ -33,6 +34,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Fetching a LoRA keeps the same free disk space as fetching a model.
 - A damaged `remote-keys.json` or `catalog.json` is no longer overwritten by the next change.
 - Speech-to-text builds with CUDA when `nvcc` is on PATH.
+- Basalt running out of card memory while loading waits or uses the stand-in, instead of failing.
 - Engines follow the latest releases: llama.cpp's newest build, Strata 0.2.42 (512K contexts for
   Flash-Next, Qwen3.6/Ornith, Gyro and Inkling families) and Basalt 0.11.0 (Qwen4's wider
   `--spec 32` window, Muse Glimmer's MXFP8 pack, the 2 GiB host RAM reserve).

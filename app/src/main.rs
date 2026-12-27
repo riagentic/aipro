@@ -11,7 +11,9 @@ static TRAY: [Item; 4] =
 
 const USAGE: &str = "## Command line
 
-usage: aipro [--help]
+usage: aipro [--help] [--update-runtimes]
+
+  --update-runtimes    newest llama.cpp, Basalt and Strata, then exit
 
 environment:
   AIPRO_HOME          data and models (default ~/.aipro)
@@ -29,6 +31,12 @@ fn main() -> std::io::Result<()> {
     if std::env::args().skip(1).any(|a| a == "--help" || a == "-h") {
         print!("{}\n{USAGE}", include_str!("../../docs/client.md"));
         return Ok(());
+    }
+    // The newest engines, without rebuilding aipro.
+    if std::env::args().any(|a| a == "--update-runtimes") {
+        let ok = app::boot::update_runtimes()?;
+        println!("A running aipro takes them after a restart.");
+        std::process::exit(i32::from(!ok));
     }
     // The door to other machines, started by aipro (app::door): its own app, no window.
     if std::env::args().any(|a| a == "--door") {

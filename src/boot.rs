@@ -113,3 +113,9 @@ pub fn boot(cfg: &Config, dirs: &AppDirs) -> std::io::Result<Booted> {
 }
 
 static OPENAI: std::sync::Mutex<Option<aipro_io::openai_server::Handle>> = std::sync::Mutex::new(None);
+
+/// `aipro --update-runtimes`: the newest engines, then exit. False: one failed.
+pub fn update_runtimes() -> std::io::Result<bool> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    Ok(rt.block_on(aipro_engines::update::update_runtimes(&|line| println!("{line}"))))
+}

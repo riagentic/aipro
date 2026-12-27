@@ -5,22 +5,24 @@ One line per request or finding; a line leaves when it is done on `main` or drop
 
 ## 📦 Release
 
+- [ ] Ship the libraries' notices with the bundle (found 2026-12-22)
 - [ ] Make the repository ready to publish on GitHub: audit, fix bugs, tune, polish; do not push
-  (asked 2026-12-25): audit fixes and docs done · waits for: the user (licence; is `todo.md` public)
-- [ ] `--update-runtimes`: newest llama.cpp, Strata, Basalt without recompiling aipro (asked
-  2026-12-25): how they work now, is it doable: answered · waits for: the user (build it?)
+  (asked 2026-12-25): audit fixes and docs done · waits for: the user (remove `todo.md` from git and its history?)
 - [ ] Push `main` and the `v0.2.118` tag (asked 2026-12-22: not yet) · waits for: the user
 - [ ] Next release (asked 2026-12-27): fold the todo-only and follow-up commits after `v0.2.118`, join
   the changelog's two "Fixed" lists, tag · waits for: the `runtimes` branch on `main`
-- [ ] Choose a licence for the repository, then ship the libraries' notices with the bundle (found
-  2026-12-22) · waits for: the user
-- [ ] XTTS is non-commercial and its terms are accepted without asking (found 2026-12-22): make it
-  by name only, or ask once in the panel · waits for: the user
+- [ ] XTTS is non-commercial and its terms are accepted without asking (found 2026-12-22): keep it
+  as a default or by name only (the two sessions heard different answers); add Supertonic 3, a
+  Czech voice that allows business use (OpenRAIL-M)? · waits for: the user
 
 ## 🧠 Models and engines
 
-- [ ] GPUs occupied: still load the model, spilling to RAM (asked 2026-12-23) · in progress: a real
-  spilled load is not yet tried · waits for: the user (OK to fill the GPUs for a test)
+- [ ] A new Strata from `--update-runtimes` installs and its setup script answers, but it has not
+  loaded a model yet (found 2026-12-27)
+- [ ] Qwen4 on Basalt often runs out of memory warming its image encoder on an almost empty 24 GB
+  card, then waits and retries; the old build too (found 2026-12-27)
+- [ ] Muse Glimmer's fast Basalt pack needs an empty card (512K context): keep it, or 256K to leave
+  about 2 GB for other programs (found 2026-12-23) · waits for: the user
 - [ ] Models cleanup, second round over the media models (asked 2026-12-15) · waits for: the user
 - [ ] FITQ: is ~100 tok/s in a coding agent optimal? (asked 2026-12-15): prefill on long prompts,
   expert lines kept with and without the image room · in progress

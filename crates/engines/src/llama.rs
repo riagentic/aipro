@@ -55,6 +55,7 @@ use crate::fitq_engine::{disk_ok, fitq_full, full_bin, remember_disk_bad};
 use crate::flight::{Flights, Say};
 use crate::room::{Planner, Room, Turn, ensure_room_on, hybrid_ended};
 use crate::run::{Progress, RunCtx, open_ai};
+use crate::update;
 use crate::{BoxFut, LOOPBACK, NET, exists, lock, now_ms, pool, tool};
 
 const SERVED: [Cap; 4] = [Cap::Text, Cap::Translate, Cap::Classify, Cap::Vision];
@@ -100,7 +101,7 @@ fn ctx_cap() -> u64 {
 /// its launcher sets up the model once, then becomes Strata's server.
 static STRATA: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("AIPRO_STRATA_ROOT") {
     Some(p) => p.into(),
-    None => BUILDS.join("source-fork-Niko1221_Strata-cuda"),
+    None => update::current("strata").unwrap_or_else(|| BUILDS.join("source-fork-Niko1221_Strata-cuda")),
 });
 
 /// Strata 0.2.16 moved setup, its venv and the server into `terminal/`.
@@ -112,12 +113,16 @@ async fn strata_built() -> bool {
     exists(STRATA.join("llama-master-strata")).await && exists(strata_work().await.join(".venv/bin/python")).await
 }
 
-/// llama.master's Basalt build (AIPRO_BASALT_ROOT, else its default build folder): `bin/basalt
+/// llama.master's folder for its Basalt build.
+const BASALT_BUILT: &str = "source-fork-jesdga95_basalt-cuda";
+
+/// Basalt: AIPRO_BASALT_ROOT, else what `--update-runtimes` installed, else
+/// llama.master's build in its default folder: `bin/basalt
 /// serve` becomes its Python server, which starts the engine. Runs the pack that build verified
 /// (`<pack>.ok`).
 static BASALT: LazyLock<PathBuf> = LazyLock::new(|| match std::env::var_os("AIPRO_BASALT_ROOT") {
     Some(p) => p.into(),
-    None => BUILDS.join("source-fork-jesdga95_basalt-cuda"),
+    None => update::current("basalt").unwrap_or_else(|| BUILDS.join(BASALT_BUILT)),
 });
 
 /// A pack's quantisation, from its name (`…-NVFP4.basalt` → `NVFP4`).
@@ -138,6 +143,8 @@ fn pack_dirs() -> Vec<(PathBuf, u32)> {
     vec![
         (paths::models(), 5),
         (BASALT.join("packs"), 0),
+        // the packs llama.master built stay usable beside a newer Basalt
+        (BUILDS.join(BASALT_BUILT).join("packs"), 0),
         (PathBuf::from("/opt/models"), 2),
         (home.join("models"), 2),
         (home.join(".local/share/models"), 2),
@@ -149,9 +156,9 @@ fn pack_dirs() -> Vec<(PathBuf, u32)> {
 async fn basalt_packs() -> Vec<Gguf> {
     let mut seen = BTreeSet::new();
     let mut out = vec![];
-    let build = BASALT.join("packs");
+    let builds = [BASALT.join("packs"), BUILDS.join(BASALT_BUILT).join("packs")];
     for (dir, depth) in pack_dirs() {
-        let verify = dir == build;
+        let verify = builds.contains(&dir);
         for f in files_in(dir, depth, |n| n.ends_with(".basalt")).await {
             let path = f.path.to_string_lossy().into_owned();
             if verify && !exists(format!("{path}.ok")).await {
@@ -408,8 +415,16 @@ fn ranked(own: Vec<String>, adopt: Vec<String>, nvidia: bool) -> Vec<Bin> {
         .map(|(path, adopted)| Bin { kind: kind_of(&path), path, adopted })
         .filter(|b| nvidia || b.kind != Kind::Cuda)
         .collect();
-    bins.sort_by_key(|b| (b.adopted, b.kind, !build_name(&b.path).contains("master")));
+    bins.sort_by_key(|b| {
+        let name = build_name(&b.path);
+        (b.adopted, b.kind, std::cmp::Reverse(release_of(name)), !name.contains("master"))
+    });
     bins
+}
+
+/// A downloaded release's number (`b13710-cuda` → 13710), 0 for any other build. Pure.
+fn release_of(name: &str) -> u64 {
+    name.strip_prefix('b').and_then(|n| n.split('-').next()?.parse().ok()).unwrap_or(0)
 }
 
 /// The build's own folder name (`<…>/builds/<name>/…`, else the binary's folder): never the whole
@@ -498,6 +513,10 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
     // the folder names the build's kind (`kind_of`): the archive's own folders do not
     let kind = format!("{:?}", kind_of(&names[0])).to_lowercase();
     let dir = engine_dir().join("bin").join(format!("{tag}-{kind}"));
+    if let Some(b) = working_in(&dir).await {
+        choose(Some(b.clone()));
+        return Ok(b);
+    }
     // unpacked aside, put in place whole: an install cut short is never taken for one
     let new = engine_dir().join("dl").join(format!("{tag}-{kind}"));
     let _ = tokio::fs::remove_dir_all(&new).await;
@@ -533,7 +552,10 @@ async fn install(say: Say<Progress>) -> Result<Bin, String> {
     let _ = tokio::fs::remove_dir_all(&dir).await; // one that does not run, else it was used
     tokio::fs::create_dir_all(engine_dir().join("bin")).await.map_err(e)?;
     tokio::fs::rename(&new, &dir).await.map_err(e)?;
-    let b = find_bin().await.ok_or_else(|| format!("llama.cpp {tag} installed but llama-server does not run here"))?;
+    let Some(b) = working_in(&dir).await else {
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        return Err(format!("llama.cpp {tag}: its llama-server does not run here"));
+    };
     choose(Some(b.clone()));
     Ok(b)
 }
@@ -570,6 +592,19 @@ fn flatten_roots(dir: &Path) {
         }
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+/// The release unpacked in `dir`, when its server runs.
+async fn working_in(dir: &Path) -> Option<Bin> {
+    let path = find_servers(dir, 3).into_iter().next()?;
+    works(&path).await.then(|| Bin { kind: kind_of(&path), path, adopted: false })
+}
+
+/// `--update-runtimes`: the newest release, beside the ones here.
+pub(crate) async fn update(say: &(dyn Fn(&str) + Send + Sync)) -> Result<String, String> {
+    say("llama.cpp: looking for the newest release…");
+    let b = install(std::sync::Arc::new(|_| {})).await?;
+    Ok(format!("{} ready", build_name(&b.path)))
 }
 
 static INSTALL: Flights<Bin, Progress> = Flights::new();
@@ -960,7 +995,7 @@ async fn try_start(
             };
             // Its own check found less room than planned (another process grew meanwhile): "not
             // now", as the referee says it, so it waits or its stand-in serves.
-            if own.is_some() && why.contains("MiB available") {
+            if own.is_some() && ["MiB available", "out of device memory"].iter().any(|m| why.contains(m)) {
                 return Err(format!("busy: {why}"));
             }
             let lines: Vec<&str> = log.iter().map(String::as_str).collect();

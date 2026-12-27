@@ -28,13 +28,20 @@ How to call it: [docs/client.md](docs/client.md), or `aipro --help`. What change
 | whisper.cpp | speech to text | nothing: built on first use |
 | diffusers / ComfyUI, speech, forecast | images, video, voices, 3D, forecasts | install `uv` |
 | TensorFold | FITQ packs | bring the pack and drafter; the engine is downloaded |
-| Strata, Basalt | very large models | build them yourself, set `AIPRO_STRATA_ROOT` / `AIPRO_BASALT_ROOT` |
+| Strata, Basalt | very large models | run `aipro --update-runtimes` once |
 | ACE-Step | music | install it yourself, set `AIPRO_MUSIC_ROOT` |
 | colorizer | colorizing | needs a checkout that is not public yet |
 | Ollama, LM Studio | their models | used when running |
 
 Vision has no model to download in the catalog yet: use one from Ollama or LM Studio, your own
 GGUF, or `hf:owner/repo`.
+
+## Updating engines
+
+`aipro --update-runtimes` installs the newest llama.cpp, Basalt and Strata releases without
+rebuilding aipro (Basalt and Strata need `uv`). Each version gets its own folder under
+`~/.aipro/engines` and is used only once it starts; restart aipro to take it. For Basalt and
+Strata, delete `engines/<name>/current` to go back to your own build.
 
 ## Model licences
 
